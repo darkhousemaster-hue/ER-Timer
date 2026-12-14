@@ -54,6 +54,7 @@ function createTimerWindow(roomIndex, display, savedBounds, fullscreen) {
     backgroundColor: '#0a0a12',
     webPreferences: { nodeIntegration: false, contextIsolation: true, preload }
   })
+  win._askedBounds = { ...bounds }
   win.setMenuBarVisibility(false)
   win.setAutoHideMenuBar(true)
   if (fullscreen) win.setFullScreen(true)
@@ -64,19 +65,27 @@ function createTimerWindow(roomIndex, display, savedBounds, fullscreen) {
   return win
 }
 
-// Create a mirror window for a given room on a specific display
-function createMirrorWindow(roomIndex, display) {
+// Create a mirror window for a given room on a specific display.
+// savedBounds is what this mirror was last sized to on this same screen; with
+// none it fills the screen, which is what a player display usually wants.
+function createMirrorWindow(roomIndex, display, savedBounds, fullscreen) {
   const preload = path.join(__dirname, 'preload.js')
   const { x, y, width, height } = display.workArea
+  const bounds = boundsOnSomeDisplay(savedBounds) ? savedBounds : { x, y, width, height }
   const win = new BrowserWindow({
-    x, y, width, height,
+    ...bounds,
     title: `ER Timer — Room ${roomIndex + 1} (Mirror)`,
     icon: path.join(__dirname, '..', 'assets', 'icons', 'icon.png'),
     backgroundColor: '#0a0a12',
     webPreferences: { nodeIntegration: false, contextIsolation: true, preload }
   })
+  // Remember which screen this mirror belongs to, so its size can be saved
+  // and handed back to the mirror that reopens on the same screen.
+  win._displayId = display.id
+  win._askedBounds = { ...bounds }
   win.setMenuBarVisibility(false)
   win.setAutoHideMenuBar(true)
+  if (fullscreen) win.setFullScreen(true)
   win.loadFile(path.join(__dirname, 'windows', 'timer.html'))
   win.webContents.on('did-finish-load', () => {
     // Init with roomIndex so hints are filtered correctly.
@@ -166,7 +175,8 @@ app.whenReady().then(() => {
           let display = displays.find(d => d.id === entry)
           if (!display) display = displays[entry] || displays[0]
           if (roomIdx === 1 && (!timerWin2 || timerWin2.isDestroyed())) return
-          const win = createMirrorWindow(roomIdx, display)
+          const saved = wb.mirrors?.[roomIdx]?.[display.id]
+          const win = createMirrorWindow(roomIdx, display, saved, saved?.fullscreen)
           mirrorWins[roomIdx].push(win)
         })
       })
@@ -252,6 +262,7 @@ function createControlWindow(savedBounds, savedMaximized) {
     alwaysOnTop: true,
     webPreferences: { nodeIntegration: false, contextIsolation: true, preload }
   })
+  controlWin._askedBounds = { ...bounds }
   controlWin.setMenuBarVisibility(false)
   if (useSaved && savedMaximized) controlWin.maximize()
   // Strongest level Electron exposes — keeps above other apps incl. most fullscreen windows.
@@ -552,7 +563,9 @@ ipcMain.on('set-display-mirrors', (e, { roomIndex, displayIndices }) => {
   const sourceWin = roomIndex === 0 ? timerWin1 : timerWin2
   if (!sourceWin || sourceWin.isDestroyed()) return
 
-  // Close all existing mirrors for this room
+  // Sizes of the mirrors about to be closed, so a mirror that stays on the
+  // same screen comes back the same size instead of filling it again.
+  const keep = mirrorBoundsForSave()[roomIndex] || {}
   closeAllMirrors(roomIndex)
 
   const displays = screen.getAllDisplays()
@@ -561,16 +574,24 @@ ipcMain.on('set-display-mirrors', (e, { roomIndex, displayIndices }) => {
     const display = displays[di] || displays[0]
     const { x, y, width, height } = display.workArea
     if (i === 0) {
-      // First selected display = move the main window there
+      // First selected display = the main window belongs there. Only move it
+      // if it is somewhere else; resizing a window the GM has already sized
+      // is never what they asked for. When it does have to move, carry its
+      // size across rather than snapping back to a default box.
+      const cur = sourceWin.getBounds()
+      if (sourceWin.isFullScreen()) return
+      if (screen.getDisplayMatching(cur).id === display.id) return
+      const w = Math.min(cur.width,  width)
+      const h = Math.min(cur.height, height)
       sourceWin.setBounds({
-        x: x + Math.floor(width * 0.12),
-        y: y + Math.floor(height * 0.08),
-        width:  Math.floor(width  * 0.75),
-        height: Math.floor(height * 0.85)
+        x: x + Math.floor((width  - w) / 2),
+        y: y + Math.floor((height - h) / 2),
+        width: w, height: h
       })
     } else {
       // Additional displays = open mirror windows
-      const win = createMirrorWindow(roomIndex, display)
+      const saved = keep[display.id]
+      const win = createMirrorWindow(roomIndex, display, saved, saved?.fullscreen)
       mirrorWins[roomIndex].push(win)
     }
   })
@@ -588,15 +609,60 @@ function controlBoundsForSave() {
   if (!controlWin || controlWin.isDestroyed()) return controlWinSavedBounds || null
   if (!controlWin.isVisible() || controlWin.isMinimized())
     return controlWinSavedBounds || null
-  return controlWin.isMaximized() ? controlWin.getNormalBounds() : controlWin.getBounds()
+  return withoutDrift(controlWin,
+    controlWin.isMaximized() ? controlWin.getNormalBounds() : controlWin.getBounds())
+}
+
+// Mirror sizes, keyed by room and then by the screen the mirror sits on, so
+// reopening on the same screen gives back the same window.
+//   { "0": { "<displayId>": { x, y, width, height, fullscreen } }, "1": {...} }
+function mirrorBoundsForSave() {
+  const out = {}
+  ;[0, 1].forEach(roomIndex => {
+    const perDisplay = {}
+    mirrorWins[roomIndex].forEach(w => {
+      if (w.isDestroyed() || w._displayId == null) return
+      const b = withoutDrift(w, w.isFullScreen() ? w.getNormalBounds() : w.getBounds())
+      perDisplay[w._displayId] = { ...b, fullscreen: w.isFullScreen() }
+    })
+    if (Object.keys(perDisplay).length) out[roomIndex] = perDisplay
+  })
+  return out
+}
+
+// Windows hands a window back a few pixels bigger than it was asked for, on a
+// display with fractional scaling (125% here) and because of the invisible
+// resize border. Saving what we read back and restoring that next launch grew
+// the window every single time: 680 wide became 686, then 688, and kept going.
+//
+// So remember what we asked for. While a window is still within a few pixels
+// of that, keep saving the number we asked for rather than the one reported
+// back. Move or resize it for real and the new size is picked up as normal.
+const DRIFT_SLACK = 12
+function withoutDrift(win, cur) {
+  const asked = win._askedBounds
+  if (asked && ['x', 'y', 'width', 'height']
+        .every(k => Math.abs(cur[k] - asked[k]) <= DRIFT_SLACK))
+    return { ...asked }
+  win._askedBounds = { ...cur }
+  return cur
+}
+
+// A fullscreen window's getBounds() is the whole screen. Save what it was
+// before it went fullscreen instead, so leaving fullscreen later gives back
+// the size the GM had chosen rather than a screen-sized window.
+function timerBoundsForSave(win) {
+  if (!win || win.isDestroyed()) return null
+  return withoutDrift(win, win.isFullScreen() ? win.getNormalBounds() : win.getBounds())
 }
 
 // Save window bounds for restoration on next launch
 ipcMain.handle('get-window-bounds', () => ({
-  timer1:           timerWin1 && !timerWin1.isDestroyed() ? timerWin1.getBounds() : null,
+  timer1:           timerBoundsForSave(timerWin1),
   timer1Fullscreen: timerWin1?.isFullScreen() || false,
-  timer2:           timerWin2 && !timerWin2.isDestroyed() ? timerWin2.getBounds() : null,
+  timer2:           timerBoundsForSave(timerWin2),
   timer2Fullscreen: timerWin2?.isFullScreen() || false,
+  mirrors:          mirrorBoundsForSave(),
   control:          controlBoundsForSave(),
   controlMaximized: (controlWin && !controlWin.isDestroyed() && controlWin.isMaximized()) || false,
 }))
