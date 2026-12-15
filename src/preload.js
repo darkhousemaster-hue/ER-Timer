@@ -21,7 +21,9 @@ contextBridge.exposeInMainWorld('api', {
       'reveal-folder', 'read-image-folder', 'create-named-folder',
       'get-number-styles-dir', 'get-displays', 'get-user-data-path',
       'check-folder-exists', 'get-app-version', 'get-window-bounds',
-      'rename-folder', 'save-annotated-image'
+      'rename-folder', 'save-annotated-image',
+      // Remote control: turn the phone server on or off and read its address
+      'remote-start', 'remote-stop', 'remote-status'
     ]
     if (allowed.includes(channel)) return ipcRenderer.invoke(channel, ...args)
   },
@@ -33,7 +35,9 @@ contextBridge.exposeInMainWorld('api', {
       'save-layout', 'layout-mode-done', 'updater-status',
       'timer-tick-control', 'timer-gameover',
       'stop-sound', 'audio-error', 'displays-changed',
-      'annotate-init', 'annotate-result', 'hint-timed-out'
+      'annotate-init', 'annotate-result', 'hint-timed-out',
+      // A hint sent from a phone, so every control surface shows the same
+      'peer-hint'
     ]
     if (allowed.includes(channel))
       ipcRenderer.on(channel, (event, data) => cb(data))

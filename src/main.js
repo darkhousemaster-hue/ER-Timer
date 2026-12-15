@@ -14,6 +14,25 @@ const mirrorWins = { 0: [], 1: [] }
 const USER_DATA = app.getPath('userData')
 const DATA_PATH = path.join(USER_DATA, 'state.json')
 
+// ── Remote control ────────────────────────────────────────────────────────
+// A phone runs the real control window in its browser. It cannot use Electron
+// IPC, so the remote server replays its calls through these two seams: every
+// invoke handler is kept in a registry it can call, and everything pushed to
+// the control window is pushed to it as well. With no phone connected both
+// behave exactly as the plain ipcMain versions did.
+const remote = require('./remote-server')
+const invokeHandlers = {}
+
+function handleInvoke(channel, fn) {
+  invokeHandlers[channel] = fn
+  ipcMain.handle(channel, fn)
+}
+
+function controlSend(channel, data) {
+  if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send(channel, data)
+  remote.broadcast(channel, data)
+}
+
 function loadState() {
   try { return JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')) }
   catch { return null }
@@ -93,7 +112,7 @@ function createMirrorWindow(roomIndex, display, savedBounds, fullscreen) {
     // (otherwise every mirror would double the room's sound).
     win.webContents.send('init-room', { roomIndex, mirror: true })
     // Push current styles from control window
-    controlWin?.webContents.send('sync-styles-to-room', { roomIndex })
+    controlSend('sync-styles-to-room', { roomIndex })
   })
   win.on('closed', () => {
     // Remove from mirrorWins array when closed
@@ -118,7 +137,7 @@ function openTimerWin2(savedBounds, fullscreen) {
     closeAllMirrors(1)
   })
   timerWin2.webContents.once('did-finish-load', () => {
-    controlWin?.webContents.send('sync-styles-to-room', { roomIndex: 1 })
+    controlSend('sync-styles-to-room', { roomIndex: 1 })
   })
 }
 
@@ -156,7 +175,7 @@ app.whenReady().then(() => {
   // Display hotplug (USB/DisplayLink adapters come and go) — tell the
   // control window so its display pickers stay current.
   ;['display-added', 'display-removed', 'display-metrics-changed'].forEach(ev =>
-    screen.on(ev, () => controlWin?.webContents.send('displays-changed')))
+    screen.on(ev, () => controlSend('displays-changed')))
 
   // Reopen the control window where the user left it (unless switched off)
   const rememberPos = saved?.rememberWindowPos !== false
@@ -192,13 +211,13 @@ app.whenReady().then(() => {
     autoUpdater.autoInstallOnAppQuit = true
 
     autoUpdater.on('checking-for-update', () =>
-      controlWin?.webContents.send('updater-status', 'Checking for updates...'))
+      controlSend('updater-status', 'Checking for updates...'))
     autoUpdater.on('update-not-available', () =>
-      controlWin?.webContents.send('updater-status', 'Up to date'))
+      controlSend('updater-status', 'Up to date'))
     autoUpdater.on('error', () =>
-      controlWin?.webContents.send('updater-status', 'Update check failed'))
+      controlSend('updater-status', 'Update check failed'))
     autoUpdater.on('update-available', info => {
-      controlWin?.webContents.send('updater-status', '')
+      controlSend('updater-status', '')
       dialog.showMessageBox(controlWin, {
         type: 'info', title: 'Update Available',
         message: `ER Timer v${info.version} is available. Download now?`,
@@ -206,9 +225,9 @@ app.whenReady().then(() => {
       }).then(r => { if (r.response === 0) autoUpdater.downloadUpdate() })
     })
     autoUpdater.on('download-progress', p =>
-      controlWin?.webContents.send('updater-status', `Downloading... ${Math.round(p.percent)}%`))
+      controlSend('updater-status', `Downloading... ${Math.round(p.percent)}%`))
     autoUpdater.on('update-downloaded', () => {
-      controlWin?.webContents.send('updater-status', '')
+      controlSend('updater-status', '')
       dialog.showMessageBox(controlWin, {
         type: 'info', title: 'Update Ready',
         message: 'Update downloaded. Restart now to install?',
@@ -440,12 +459,19 @@ function openAnnotateWindow({ roomIndex, imagePath, style }) {
 
 ipcMain.on('open-annotate', (e, data) => openAnnotateWindow(data))
 
+// A phone cannot be handed a second window, so it asks for what that window
+// would have been given and draws in an overlay instead.
+handleInvoke('annotate-payload', (e, { roomIndex, imagePath, style }) => {
+  try { return { roomIndex, imageDataUrl: imageToDataUrl(imagePath), style } }
+  catch { return null }
+})
+
 // Editor finished — hand the flattened picture to the control window, which
 // sends it exactly like a normal picture hint (and plays the hint sound).
 ipcMain.on('annotate-send', (e, data) =>
-  controlWin?.webContents.send('annotate-result', data))
+  controlSend('annotate-result', data))
 
-ipcMain.handle('save-annotated-image', (e, dataUrl) => {
+handleInvoke('save-annotated-image', (e, dataUrl) => {
   try {
     const dir = path.join(app.getPath('userData'), 'annotated')
     fs.mkdirSync(dir, { recursive: true })
@@ -500,13 +526,13 @@ ipcMain.on('timer-start', (e, { seconds }) => {
       nodeTimerRunning = false
       nodeTimerInterval = null
       sendToAll('timer-tick', { digits: secondsToDigits(0) })
-      setTimeout(() => controlWin?.webContents.send('timer-gameover'), 500)
+      setTimeout(() => controlSend('timer-gameover'), 500)
       return
     }
     nodeTimerSeconds--
     const digits = secondsToDigits(nodeTimerSeconds)
     sendToAll('timer-tick', { digits })
-    controlWin?.webContents.send('timer-tick-control', { digits, secs: nodeTimerSeconds })
+    controlSend('timer-tick-control', { digits, secs: nodeTimerSeconds })
     nodeTimerInterval = setTimeout(tick, 1000)
   }
   nodeTimerInterval = setTimeout(tick, 1000)
@@ -523,21 +549,34 @@ ipcMain.on('timer-reset', (e, { seconds }) => {
   nodeTimerSeconds = seconds
   const digits = secondsToDigits(seconds)
   sendToAll('timer-tick', { digits })
-  controlWin?.webContents.send('timer-tick-control', { digits, secs: seconds })
+  controlSend('timer-tick-control', { digits, secs: seconds })
 })
 
 // Legacy: renderer still sends timer-tick for digit display sync
 ipcMain.on('timer-tick',  (e, data) => sendToAll('timer-tick', data))
-ipcMain.on('hint-text',  (e, data) => sendToRoom(data.roomIndex, 'hint-text',  data))
+// A hint can now come from the desktop window or from a phone, and both have
+// to show the same thing: the same Clear screen button lit, the same picture
+// ringed. So every hint is echoed to all of them, the sender included, which
+// costs nothing because applying it twice lands on the same state.
+ipcMain.on('hint-text',  (e, data) => {
+  sendToRoom(data.roomIndex, 'hint-text',  data)
+  controlSend('peer-hint', { roomIndex: data.roomIndex, kind: 'text', text: data.text })
+})
 ipcMain.on('play-sound', (e, data) => sendToRoom(data.roomIndex, 'play-sound', data))
 ipcMain.on('stop-sound', (e, data) => sendToRoom(data.roomIndex, 'stop-sound', data))
 // Timer window failed to route a sound to its selected device — warn the GM
-ipcMain.on('audio-error', (e, data) => controlWin?.webContents.send('audio-error', data))
+ipcMain.on('audio-error', (e, data) => controlSend('audio-error', data))
 // A hint auto-hid itself after the timeout — the control window has to know,
 // or it still thinks that room has something on screen.
-ipcMain.on('hint-timed-out', (e, data) => controlWin?.webContents.send('hint-timed-out', data))
-ipcMain.on('hint-image', (e, data) => sendToRoom(data.roomIndex, 'hint-image', data))
-ipcMain.on('hint-clear', (e, data) => sendToRoom(data.roomIndex, 'hint-clear', data))
+ipcMain.on('hint-timed-out', (e, data) => controlSend('hint-timed-out', data))
+ipcMain.on('hint-image', (e, data) => {
+  sendToRoom(data.roomIndex, 'hint-image', data)
+  controlSend('peer-hint', { roomIndex: data.roomIndex, kind: 'image', src: data.src })
+})
+ipcMain.on('hint-clear', (e, data) => {
+  sendToRoom(data.roomIndex, 'hint-clear', data)
+  controlSend('peer-hint', { roomIndex: data.roomIndex, kind: 'clear' })
+})
 ipcMain.on('apply-style', (e, data) => sendToAll('apply-style', data))
 
 ipcMain.on('set-room-count', (e, { count, savedBounds, fullscreen }) => {
@@ -555,8 +594,8 @@ ipcMain.on('toggle-fullscreen', (e, { roomIndex }) => {
 })
 
 ipcMain.on('set-layout-mode', (e, data) => sendToAll('set-layout-mode', data))
-ipcMain.on('save-layout', (e, data)      => controlWin?.webContents.send('save-layout', data))
-ipcMain.on('layout-mode-done', (e, data) => controlWin?.webContents.send('layout-mode-done', data))
+ipcMain.on('save-layout', (e, data)      => controlSend('save-layout', data))
+ipcMain.on('layout-mode-done', (e, data) => controlSend('layout-mode-done', data))
 
 // Update display mirrors for a room
 ipcMain.on('set-display-mirrors', (e, { roomIndex, displayIndices }) => {
@@ -657,7 +696,7 @@ function timerBoundsForSave(win) {
 }
 
 // Save window bounds for restoration on next launch
-ipcMain.handle('get-window-bounds', () => ({
+handleInvoke('get-window-bounds', () => ({
   timer1:           timerBoundsForSave(timerWin1),
   timer1Fullscreen: timerWin1?.isFullScreen() || false,
   timer2:           timerBoundsForSave(timerWin2),
@@ -675,35 +714,88 @@ ipcMain.on('reset-window-position', () => {
   assertControlOnTop()
 })
 
-ipcMain.handle('state-load',            ()      => loadState())
-ipcMain.handle('state-save',            (e, s)  => { saveState(s); return true })
-ipcMain.handle('get-user-data-path',    ()      => app.getPath('userData'))
-ipcMain.handle('get-app-version',       ()      => app.getVersion())
-ipcMain.handle('get-displays', () => screen.getAllDisplays().map((d, i) => ({
+handleInvoke('state-load',            ()      => loadState())
+handleInvoke('state-save',            (e, s)  => { saveState(s); return true })
+handleInvoke('get-user-data-path',    ()      => app.getPath('userData'))
+handleInvoke('get-app-version',       ()      => app.getVersion())
+
+// ── Remote control ────────────────────────────────────────────────────────
+// Off at every start, so a server is only ever listening because the GM asked
+// for one in this session, and the key in the QR code is new every time.
+const remoteLog = require('electron-log')
+const remoteEvent = () => ({ sender: controlWin && !controlWin.isDestroyed()
+  ? controlWin.webContents : null })
+
+const remoteHandlers = {
+  // A phone's button press, replayed as if the desktop window had sent it.
+  onSend: (channel, data) => ipcMain.emit(channel, remoteEvent(), data),
+  onInvoke: (channel, args) => {
+    const fn = invokeHandlers[channel]
+    if (!fn) throw new Error(`unknown channel ${channel}`)
+    return fn(remoteEvent(), ...args)
+  }
+}
+
+function allowSavedPictureFolders() {
+  const st = loadState()
+  if (!st) return
+  const groups = [].concat(st.phases || [], ...(st.rooms || []).map(r => r.phases || []))
+  groups.forEach(phase => (phase.riddles || []).forEach(riddle =>
+    (riddle.hints || []).forEach(h => {
+      if (typeof h === 'string') remote.allowRoot(path.dirname(h))
+    })))
+  // The draw editor can lay a hint over the room's background picture.
+  if (st.settings && st.settings.bgImage) remote.allowRoot(path.dirname(st.settings.bgImage))
+}
+
+handleInvoke('remote-status', () => remote.info())
+
+handleInvoke('remote-start', async () => {
+  const info = await remote.start(remoteHandlers)
+  // Hints the GM drew on live here, and the phone has to be able to show them.
+  remote.allowRoot(path.join(app.getPath('userData'), 'annotated'))
+  // The gallery is built from paths saved in state, not from a fresh folder
+  // read, so on a cold start the server would not yet know any of them and
+  // every thumbnail on the phone would come back refused.
+  allowSavedPictureFolders()
+  let qr = ''
+  try { qr = await require('qrcode').toString(info.url, { type: 'svg', margin: 1, width: 260 }) }
+  catch (err) { remoteLog.warn('[remote] QR failed', err) }
+  remoteLog.info('[remote] listening on port', info.port)
+  return { ...info, qr }
+})
+
+handleInvoke('remote-stop', () => { remote.stop(); remoteLog.info('[remote] stopped'); return { running: false } })
+
+app.on('before-quit', () => remote.stop())
+handleInvoke('get-displays', () => screen.getAllDisplays().map((d, i) => ({
   index: i, id: d.id,
   label: `Display ${i + 1} (${d.size.width}x${d.size.height})`,
   bounds: d.bounds, workArea: d.workArea
 })))
-ipcMain.handle('open-folder-dialog', async () => {
+handleInvoke('open-folder-dialog', async () => {
   const res = await dialog.showOpenDialog(controlWin, { properties: ['openDirectory'] })
   return res.canceled ? null : res.filePaths[0]
 })
-ipcMain.handle('reveal-folder',       (e, p)         => shell.openPath(p))
-ipcMain.handle('check-folder-exists', (e, p)         => { try { return fs.existsSync(p) } catch { return false } })
-ipcMain.handle('read-image-folder', (e, folderPath) => {
+handleInvoke('reveal-folder',       (e, p)         => shell.openPath(p))
+handleInvoke('check-folder-exists', (e, p)         => { try { return fs.existsSync(p) } catch { return false } })
+handleInvoke('read-image-folder', (e, folderPath) => {
   try {
+    // A phone may show these pictures, and the remote server serves nothing
+    // it was not pointed at, so tell it this folder is part of the app.
+    remote.allowRoot(folderPath)
     const exts = ['.png','.jpg','.jpeg','.gif','.webp','.bmp']
     return fs.readdirSync(folderPath)
       .filter(f => exts.includes(path.extname(f).toLowerCase()))
       .map(f => ({ name: path.basename(f, path.extname(f)), path: path.join(folderPath, f) }))
   } catch { return [] }
 })
-ipcMain.handle('create-named-folder', (e, base, name) => {
+handleInvoke('create-named-folder', (e, base, name) => {
   const full = path.join(base, name)
   fs.mkdirSync(full, { recursive: true })
   return full
 })
-ipcMain.handle('rename-folder', (e, oldPath, newName) => {
+handleInvoke('rename-folder', (e, oldPath, newName) => {
   const dir  = path.dirname(oldPath)
   const newPath = path.join(dir, newName)
   fs.renameSync(oldPath, newPath)
@@ -713,14 +805,14 @@ ipcMain.handle('rename-folder', (e, oldPath, newName) => {
 ipcMain.on('check-for-updates', () => {
   if (app.isPackaged) {
     autoUpdater.checkForUpdates().catch(err => {
-      controlWin?.webContents.send('updater-status', 'Update check failed')
+      controlSend('updater-status', 'Update check failed')
     })
   } else {
-    controlWin?.webContents.send('updater-status', 'Updates only work in built app')
+    controlSend('updater-status', 'Updates only work in built app')
   }
 })
 
-ipcMain.handle('get-number-styles-dir', () => {
+handleInvoke('get-number-styles-dir', () => {
   const dir = path.join(app.getPath('userData'), 'number-styles')
   fs.mkdirSync(dir, { recursive: true })
   return dir

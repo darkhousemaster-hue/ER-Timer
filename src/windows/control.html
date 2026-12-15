@@ -125,6 +125,7 @@
     <h2 class="section-title">Settings</h2>
     <div style="display:flex;gap:12px;align-items:center">
       <button id="btn-manager-toggle" style="padding:5px 12px;border:1px solid #1a1a2e;border-radius:6px;background:#1a1a2e;color:#fff;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">🔒 Manager Mode</button>
+      <button id="btn-remote" title="Run this control window on a phone" style="padding:5px 12px;border:1px solid #1a1a2e;border-radius:6px;background:#fff;color:#1a1a2e;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">Remote</button>
       <label class="toggle-row">
         <span>2 Rooms</span>
         <input type="checkbox" id="chk-two-rooms">
@@ -275,6 +276,21 @@
 </section>
 
 <div id="update-status" style="display:none;position:fixed;bottom:0;left:0;right:0;background:#1a1a2e;color:#aaa;font-size:11px;padding:5px 12px;font-family:'Courier New',monospace;z-index:1000;border-top:1px solid #333;"></div>
+
+<!-- Remote control: the QR a GM scans to run this window on their phone -->
+<div id="remote-overlay" style="display:none;position:fixed;inset:0;z-index:9000;background:rgba(10,10,18,.72);align-items:center;justify-content:center;padding:20px;">
+  <div style="background:#fff;border-radius:14px;padding:22px 24px;max-width:380px;width:100%;box-shadow:0 18px 50px rgba(0,0,0,.45);text-align:center;font-family:inherit;">
+    <h3 style="margin:0 0 6px;font-size:17px;color:#1a1a2e;">Remote control</h3>
+    <p id="remote-step" style="margin:0 0 14px;font-size:12.5px;color:#555;line-height:1.45;">Starting&hellip;</p>
+    <div id="remote-qr" style="min-height:40px;display:flex;justify-content:center;"></div>
+    <p id="remote-url" style="margin:12px 0 0;font-size:11.5px;color:#1a1a2e;word-break:break-all;font-family:ui-monospace,Consolas,monospace;"></p>
+    <p style="margin:12px 0 0;font-size:11px;color:#777;line-height:1.45;">The phone must be on the same wifi. The link only works until the app is closed, and the next one is different.</p>
+    <div style="display:flex;gap:8px;margin-top:16px;">
+      <button id="btn-remote-stop" style="flex:1;padding:8px;border:1px solid #c44;border-radius:7px;background:#fff;color:#c44;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">Turn off</button>
+      <button id="btn-remote-close" style="flex:1;padding:8px;border:1px solid #1a1a2e;border-radius:7px;background:#1a1a2e;color:#fff;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">Close</button>
+    </div>
+  </div>
+</div>
 <script src="../renderer/control-renderer.js"></script>
 </body>
 </html>

@@ -2062,3 +2062,80 @@ window.api.on('audio-error', d => {
 })
 
 boot()
+
+// ════════════════════════════════════════════════════════
+// REMOTE CONTROL — run this same window on a phone
+// ════════════════════════════════════════════════════════
+;(function setupRemote () {
+  const btn     = document.getElementById('btn-remote')
+  const overlay = document.getElementById('remote-overlay')
+  if (!btn || !overlay) return
+
+  // On the phone this very button would offer a remote for the remote.
+  if (window.ERT_REMOTE) { btn.style.display = 'none'; return }
+
+  const step  = document.getElementById('remote-step')
+  const qrBox = document.getElementById('remote-qr')
+  const urlEl = document.getElementById('remote-url')
+
+  const show = () => { overlay.style.display = 'flex' }
+  const hide = () => { overlay.style.display = 'none' }
+
+  function paint (info) {
+    if (!info || !info.running) {
+      step.textContent = 'Remote is off.'
+      qrBox.innerHTML  = ''
+      urlEl.textContent = ''
+      btn.style.background = '#fff'
+      btn.style.color      = '#1a1a2e'
+      return
+    }
+    step.textContent = 'Scan this with the phone camera, then open the link.'
+    if (info.qr) qrBox.innerHTML = info.qr
+    urlEl.textContent = info.url
+    btn.style.background = '#1a1a2e'
+    btn.style.color      = '#fff'
+  }
+
+  btn.addEventListener('click', async () => {
+    show()
+    try {
+      // Starting an already-running server just reports it, and either way
+      // we get back the address plus a fresh QR of it.
+      paint(await window.api.invoke('remote-start'))
+    } catch (err) {
+      step.textContent = 'Could not start the remote: ' + (err && err.message || err)
+      qrBox.innerHTML = ''
+    }
+  })
+
+  document.getElementById('btn-remote-close').addEventListener('click', hide)
+  document.getElementById('btn-remote-stop').addEventListener('click', async () => {
+    try { paint(await window.api.invoke('remote-stop')) } catch (err) { /* already off */ }
+    hide()
+  })
+  overlay.addEventListener('click', e => { if (e.target === overlay) hide() })
+})()
+
+// A hint was sent, by this window or by a phone running this same window.
+// Catch up so every control surface shows the same thing: the Clear screen
+// button lit, and the picture that is on the players' screen ringed.
+window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
+  const r = state.rooms[roomIndex]
+  if (!r) return
+
+  if (kind === 'text') {
+    r.currentTextHint = text || ''
+    // The text box is left alone on purpose: someone may be mid-sentence in it.
+  } else if (kind === 'image') {
+    r.currentImageHint = src || ''
+    document.querySelectorAll(`#phases-${roomIndex} .hint-thumb`).forEach(el => {
+      el.classList.toggle('selected', el.dataset.src === src)
+    })
+  } else {
+    r.currentTextHint  = ''
+    r.currentImageHint = ''
+    clearRoomHighlight(roomIndex)
+  }
+  updateClearButton(roomIndex)
+})
