@@ -53,6 +53,22 @@
     getVersion () { return window.api.invoke('get-app-version') }
   }
 
+  // ── room for the gallery on a narrow screen ─────────────────────────────
+  // The desktop window never scrolls: body is 100vh and the picture gallery
+  // takes whatever height is left over. On a phone that leaves it a strip
+  // barely one thumbnail tall. Let the whole page scroll instead, which is
+  // what a phone expects anyway, and the gallery gets its full length.
+  const layoutCss = document.createElement('style')
+  layoutCss.textContent = `
+    @media (max-width: 560px) {
+      body { height: auto; min-height: 100vh; }
+      .hint-pic-area { overflow: visible; }
+      .phases-scroll { overflow-y: visible; min-height: 0; }
+    }
+  `
+  document.addEventListener('DOMContentLoaded', () => document.head.appendChild(layoutCss))
+  if (document.head) document.head.appendChild(layoutCss)
+
   // ── pictures ────────────────────────────────────────────────────────────
   // The renderer builds 'file:///' + path, which means nothing to a phone.
   // Patching the src setter catches every one of them without the renderer
@@ -123,51 +139,133 @@
     window.close = () => parent.postMessage({ ertClose: true }, location.origin)
   }
 
-  // ── touch stands in for the drag ────────────────────────────────────────
-  // Phone browsers fire no HTML5 drag events at all, so dragging a picture
-  // into the draw box is impossible there. A long press on a picture does
-  // the same job: it builds the drag the box is waiting for and hands it
-  // over, so the room is worked out exactly as it is on the desktop.
+  // ── dragging a picture with a finger ────────────────────────────────────
+  // Phone browsers fire no HTML5 drag events at all, so the drag the draw box
+  // listens for has to be built by hand. Hold a picture until it lifts, drag
+  // it, let go over the box. The box pins itself to the top while a drag is
+  // running, so it is always reachable even from far down a long gallery.
   if (!IN_FRAME && 'ontouchstart' in window) {
-    let timer = null, startY = 0, startX = 0
+    const HOLD = 320          // how long to hold before the picture lifts
+    const SLOP = 12           // finger wobble that still counts as holding still
+    let holdTimer = null, dragging = false, ghost = null, source = null
+    let startX = 0, startY = 0
 
-    const cancel = () => { clearTimeout(timer); timer = null }
+    const style = document.createElement('style')
+    style.textContent = `
+      .hint-thumb {
+        -webkit-touch-callout: none;   /* no iOS "save image" sheet on a hold */
+        -webkit-user-select: none; user-select: none;
+      }
+      .ert-drag-ghost {
+        position: fixed; width: 92px; height: 92px; object-fit: cover;
+        border-radius: 10px; pointer-events: none; z-index: 2147483000;
+        transform: translate(-50%, -50%); opacity: .88;
+        box-shadow: 0 12px 28px rgba(0,0,0,.45); border: 2px solid #fff;
+      }
+      .ert-dragging { overflow: hidden; }
+      .ert-dragging .annotate-drop {
+        position: fixed; top: 8px; left: 8px; right: 8px;
+        z-index: 2147482000; margin: 0;
+        box-shadow: 0 10px 30px rgba(0,0,0,.35);
+      }
+    `
+    document.head.appendChild(style)
 
-    document.addEventListener('touchstart', ev => {
-      const thumb = ev.target.closest && ev.target.closest('.hint-thumb')
-      if (!thumb || !thumb.dataset.src) return
-      startX = ev.touches[0].clientX
-      startY = ev.touches[0].clientY
-      timer = setTimeout(() => {
-        timer = null
-        thumb.classList.add('ert-longpress')
-        setTimeout(() => thumb.classList.remove('ert-longpress'), 400)
-        if (navigator.vibrate) navigator.vibrate(18)
-        dropOnEditor(thumb)
-      }, 500)
-    }, { passive: true })
+    const boxes = () => Array.from(document.querySelectorAll('.annotate-drop'))
+    const boxUnder = (x, y) => boxes().find(b => {
+      const r = b.getBoundingClientRect()
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+    }) || null
 
-    document.addEventListener('touchmove', ev => {
-      if (!timer) return
-      const t = ev.touches[0]
-      if (Math.abs(t.clientX - startX) > 12 || Math.abs(t.clientY - startY) > 12) cancel()
-    }, { passive: true })
-
-    document.addEventListener('touchend', cancel, { passive: true })
-    document.addEventListener('touchcancel', cancel, { passive: true })
-
-    function dropOnEditor(thumb) {
-      const box = document.querySelector('.annotate-drop')
-      if (!box) return
-      const dt = new DataTransfer()
-      dt.setData('text/er-timer-image', window.ertToLocalPath(thumb.dataset.src))
-      box.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+    function lift(thumb, x, y) {
+      dragging = true
+      source   = thumb
+      document.documentElement.classList.add('ert-dragging')
+      ghost = document.createElement('img')
+      ghost.className = 'ert-drag-ghost'
+      ghost.src = thumb.currentSrc || thumb.getAttribute('src')
+      document.body.appendChild(ghost)
+      place(x, y)
+      if (navigator.vibrate) navigator.vibrate(18)
     }
 
-    // A long press would otherwise also pop the browser's own image menu.
+    function place(x, y) {
+      if (ghost) { ghost.style.left = x + 'px'; ghost.style.top = y + 'px' }
+      const over = boxUnder(x, y)
+      boxes().forEach(b => b.classList.toggle('drag-over', b === over))
+    }
+
+    function cleanup() {
+      clearTimeout(holdTimer); holdTimer = null
+      if (ghost) { ghost.remove(); ghost = null }
+      dragging = false
+      document.documentElement.classList.remove('ert-dragging')
+      boxes().forEach(b => b.classList.remove('drag-over'))
+    }
+
+    function drop(x, y) {
+      const box = dragging ? boxUnder(x, y) : null
+      const thumb = source
+      cleanup()
+      source = null
+      if (!box || !thumb || !thumb.dataset.src) return
+      // Exactly what a mouse drag would have carried, so the drop handler
+      // works the room out from the picture's phase the same way.
+      const dt = new DataTransfer()
+      dt.setData('text/er-timer-image', window.ertToLocalPath(thumb.dataset.src))
+      box.dispatchEvent(new DragEvent('drop', {
+        dataTransfer: dt, bubbles: true, cancelable: true
+      }))
+    }
+
+    document.addEventListener('touchstart', ev => {
+      if (dragging) return
+      const el = ev.target.closest && ev.target.closest('.hint-thumb, .hint-thumb-wrap')
+      const thumb = !el ? null
+        : el.classList.contains('hint-thumb') ? el : el.querySelector('.hint-thumb')
+      if (!thumb || !thumb.dataset.src) return
+      const t = ev.touches[0]
+      startX = t.clientX; startY = t.clientY
+      holdTimer = setTimeout(() => { holdTimer = null; lift(thumb, startX, startY) }, HOLD)
+    }, { passive: true })
+
+    // Not passive: once a picture is in the air the page must stop scrolling
+    // under it, and that needs preventDefault.
+    document.addEventListener('touchmove', ev => {
+      const t = ev.touches[0]
+      if (!t) return
+      if (dragging) { ev.preventDefault(); place(t.clientX, t.clientY); return }
+      if (holdTimer && (Math.abs(t.clientX - startX) > SLOP ||
+                        Math.abs(t.clientY - startY) > SLOP)) {
+        clearTimeout(holdTimer); holdTimer = null   // they are scrolling, not holding
+      }
+    }, { passive: false })
+
+    document.addEventListener('touchend', ev => {
+      const t = ev.changedTouches && ev.changedTouches[0]
+      if (dragging && t) drop(t.clientX, t.clientY)
+      else cleanup()
+    }, { passive: true })
+
+    document.addEventListener('touchcancel', cleanup, { passive: true })
+
+    // A hold would otherwise also pop the browser's own image menu.
     document.addEventListener('contextmenu', ev => {
       if (ev.target.closest && ev.target.closest('.hint-thumb')) ev.preventDefault()
     })
+
+    // The box says "Drag a picture here", which on a phone needs saying how.
+    document.addEventListener('DOMContentLoaded', labelBoxes)
+    labelBoxes()
+    function labelBoxes() {
+      boxes().forEach(b => {
+        const small = b.querySelector('small')
+        if (small && !small.dataset.ertTouch) {
+          small.dataset.ertTouch = '1'
+          small.textContent = 'Hold a picture, then drag it here'
+        }
+      })
+    }
   }
 
   // ── everything the app pushes at the control window ──────────────────────

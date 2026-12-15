@@ -119,6 +119,15 @@ function pageWithShim(file) {
   let html = fs.readFileSync(file, 'utf8')
   html = html.replace(/\.\.\/styles\//g, '/styles/')
              .replace(/\.\.\/renderer\//g, '/renderer/')
+  // These pages were only ever Electron windows, so they carry no viewport
+  // tag. Without one a phone lays the page out at about 980px and zooms the
+  // whole thing out: unreadably small, and fixed positioning stops lining up
+  // with the screen. Add it on the way out rather than in the file, which the
+  // desktop windows would not benefit from.
+  if (!/name=["']viewport["']/i.test(html)) {
+    html = html.replace(/<head([^>]*)>/i,
+      '<head$1>\n  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">')
+  }
   html = html.replace(/<script src="\/renderer\//,
                       '<script src="/remote-shim.js"></script>\n<script src="/renderer/')
   return html
