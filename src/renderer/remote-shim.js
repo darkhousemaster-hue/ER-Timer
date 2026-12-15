@@ -102,27 +102,50 @@
 
   // ── draw editor as an overlay ───────────────────────────────────────────
   async function openEditor(data) {
-    let payload
-    try { payload = await window.api.invoke('annotate-payload', data) }
-    catch (err) { payload = null }
-    if (!payload) {
-      alert('That file could not be read as a picture (PNG, JPG, GIF, WEBP or BMP).')
-      return
-    }
     document.querySelectorAll('.ert-editor-overlay').forEach(el => el.remove())
 
+    // Put the overlay up before asking for the picture. Reading a big hint
+    // and sending it over wifi takes a moment, and a GM who sees nothing at
+    // all assumes the drop did not work and tries again.
     const host = document.createElement('div')
     host.className = 'ert-editor-overlay'
-    host.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:#14141c'
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:#14141c;' +
+      'display:flex;align-items:center;justify-content:center;'
+    const note = document.createElement('div')
+    note.style.cssText = 'color:#cfd3dc;font:600 14px/1.5 system-ui,sans-serif;' +
+      'text-align:center;padding:24px;max-width:300px;'
+    note.textContent = 'Opening the picture\u2026'
+    host.appendChild(note)
+    document.body.appendChild(host)
+
+    const fail = msg => {
+      note.innerHTML = ''
+      const p1 = document.createElement('p')
+      p1.style.cssText = 'margin:0 0 16px'
+      p1.textContent = msg
+      const close = document.createElement('button')
+      close.textContent = 'Close'
+      close.style.cssText = 'padding:9px 20px;border:0;border-radius:8px;' +
+        'background:#2b2b3c;color:#fff;font:600 13px system-ui;cursor:pointer'
+      close.onclick = () => host.remove()
+      note.appendChild(p1); note.appendChild(close)
+    }
+
+    let payload
+    try { payload = await window.api.invoke('annotate-payload', data) }
+    catch (err) { return fail('Could not reach the timer: ' + (err && err.message || err)) }
+    if (!payload) return fail('That file could not be read as a picture (PNG, JPG, GIF, WEBP or BMP).')
+
     const frame = document.createElement('iframe')
     frame.setAttribute('title', 'Draw on hint')
     frame.style.cssText = 'width:100%;height:100%;border:0;display:block'
-    frame.src = withToken('/annotate.html')
     frame.addEventListener('load', () => {
       frame.contentWindow.postMessage({ ertAnnotateInit: payload }, location.origin)
     })
+    host.style.display = 'block'
+    note.remove()
     host.appendChild(frame)
-    document.body.appendChild(host)
+    frame.src = withToken('/annotate.html')
   }
 
   window.addEventListener('message', ev => {
@@ -208,14 +231,25 @@
       const thumb = source
       cleanup()
       source = null
-      if (!box || !thumb || !thumb.dataset.src) return
-      // Exactly what a mouse drag would have carried, so the drop handler
-      // works the room out from the picture's phase the same way.
-      const dt = new DataTransfer()
-      dt.setData('text/er-timer-image', window.ertToLocalPath(thumb.dataset.src))
-      box.dispatchEvent(new DragEvent('drop', {
-        dataTransfer: dt, bubbles: true, cancelable: true
-      }))
+      if (!box || !thumb) return
+      // Call the app directly rather than building a drag event for it.
+      // Phone browsers have no drag-and-drop, so a hand-made DragEvent
+      // carrying a DataTransfer is not something they handle dependably,
+      // and a silent nothing is what the GM sees when it is not.
+      const p = thumb.dataset.path || window.ertToLocalPath(thumb.dataset.src || '')
+      if (!p) return
+      if (typeof window.openDrawEditorFor === 'function') {
+        window.openDrawEditorFor(p, true)
+      } else {
+        // Older page, no direct way in: fall back to the drag event.
+        try {
+          const dt = new DataTransfer()
+          dt.setData('text/er-timer-image', p)
+          box.dispatchEvent(new DragEvent('drop', {
+            dataTransfer: dt, bubbles: true, cancelable: true
+          }))
+        } catch (err) { console.error('[remote] drop failed', err) }
+      }
     }
 
     document.addEventListener('touchstart', ev => {

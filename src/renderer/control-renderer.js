@@ -1175,6 +1175,9 @@ function buildRiddleEl(riddle, phase) {
     img.src = src
     img.dataset.idx = idx
     img.dataset.src = src
+    // The path exactly as stored. A path rebuilt from the src would differ
+    // by slash direction on Windows and match no phase in the gallery.
+    img.dataset.path = imgPath
     // The phase decides the room, so a picture always goes to the same screen
     if (state.rooms[phaseRoom(phase)].currentImageHint === src) img.classList.add('selected')
 
@@ -1732,7 +1735,7 @@ function setupAnnotateDrops() {
       box.classList.add('drag-over')
     })
     box.addEventListener('dragleave', () => box.classList.remove('drag-over'))
-    box.addEventListener('drop', async e => {
+    box.addEventListener('drop', e => {
       e.preventDefault()
       box.classList.remove('drag-over')
       // Either a thumbnail from the library, or a file from Explorer
@@ -1740,28 +1743,36 @@ function setupAnnotateDrops() {
       let imagePath = fromLibrary
       if (!imagePath && e.dataTransfer.files.length)
         imagePath = e.dataTransfer.files[0].path
-      if (!imagePath) return
-      if (!IMG_EXT.some(x => imagePath.toLowerCase().endsWith(x))) return
-
-      // A picture from the library goes to the room its phase belongs to.
-      // A file from outside has no phase, so with two rooms open we ask.
-      let roomIndex = 0
-      if (fromLibrary) {
-        roomIndex = phaseRoom(phaseForImagePath(fromLibrary))
-      } else if (state.twoRooms) {
-        const first = await showChoice(
-          'Which room is this picture for?',
-          'It came from outside the hint library, so it has no room of its own.',
-          roomLabel(0), roomLabel(1))
-        roomIndex = first ? 0 : 1
-      }
-      window.api.send('open-annotate', {
-        roomIndex, imagePath,
-        style: { bgImage: resolveAssetPath(state.settings.bgImage) || '' }
-      })
+      openDrawEditorFor(imagePath, !!fromLibrary)
     })
   })
 }
+
+// Open the draw editor for a picture, however it arrived: dragged with a
+// mouse here, or dragged with a finger on a phone, where there are no drag
+// events to listen for and the gesture calls this straight out.
+async function openDrawEditorFor(imagePath, fromLibrary) {
+  if (!imagePath) return
+  if (!IMG_EXT.some(x => imagePath.toLowerCase().endsWith(x))) return
+
+  // A picture from the library goes to the room its phase belongs to.
+  // A file from outside has no phase, so with two rooms open we ask.
+  let roomIndex = 0
+  if (fromLibrary) {
+    roomIndex = phaseRoom(phaseForImagePath(imagePath))
+  } else if (state.twoRooms) {
+    const first = await showChoice(
+      'Which room is this picture for?',
+      'It came from outside the hint library, so it has no room of its own.',
+      roomLabel(0), roomLabel(1))
+    roomIndex = first ? 0 : 1
+  }
+  window.api.send('open-annotate', {
+    roomIndex, imagePath,
+    style: { bgImage: resolveAssetPath(state.settings.bgImage) || '' }
+  })
+}
+window.openDrawEditorFor = openDrawEditorFor
 
 // Editor sent its finished picture — behave exactly like a normal picture hint
 window.api.on('annotate-result', ({ roomIndex, filePath }) => {
