@@ -1560,6 +1560,7 @@ document.getElementById('inp-hint-timeout').oninput = e => {
 // stay masked and we fall back to short-id names, same as before.
 async function unlockAudioLabels() {
   try {
+    if (!navigator.mediaDevices) return
     const s = await navigator.mediaDevices.getUserMedia({ audio: true })
     s.getTracks().forEach(t => t.stop())
   } catch { /* no capture device — non-fatal */ }
@@ -1573,7 +1574,10 @@ function initDeviceHotplug() {
     clearTimeout(t)
     t = setTimeout(() => { populateAudioDevices(); populateDisplayPickers() }, 300)
   }
-  if (navigator.mediaDevices.addEventListener)
+  // A phone reaching this window over plain http is not a secure context,
+  // so it has no navigator.mediaDevices at all. Sound comes out of the timer
+  // machine either way, so there is nothing here for a phone to pick.
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
     navigator.mediaDevices.addEventListener('devicechange', refresh)
   window.api.on('displays-changed', refresh)
   const btn = document.getElementById('btn-refresh-devices')
@@ -1596,6 +1600,18 @@ function normalizeAudioSelections() {
 
 async function populateAudioDevices() {
   normalizeAudioSelections()
+  if (!navigator.mediaDevices) {
+    // No device list to show. Say so rather than leaving an empty box.
+    ;[0, 1].forEach(roomIdx => {
+      const list = document.getElementById('audio-device-list-' + roomIdx)
+      if (list && !list.dataset.noDevices) {
+        list.dataset.noDevices = '1'
+        list.textContent = 'Sound comes out of the timer computer. Choose the speakers there.'
+        list.style.cssText += ';font-size:11px;color:#777;padding:4px 0;'
+      }
+    })
+    return
+  }
   const devices = await navigator.mediaDevices.enumerateDevices()
   const outputs = devices.filter(d => d.kind === 'audiooutput')
 
