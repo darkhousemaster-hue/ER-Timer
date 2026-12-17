@@ -18,6 +18,7 @@
   window.ERT_REMOTE = true
 
   const listeners = {}
+  let sendQueue = Promise.resolve()
   function dispatch(channel, data) {
     (listeners[channel] || []).forEach(cb => {
       try { cb(data) } catch (err) { console.error('[remote]', channel, err) }
@@ -40,7 +41,13 @@
       // The draw editor is a window on the desktop. Here it has to stay
       // inside this page, so this one channel never reaches the server.
       if (channel === 'open-annotate') return openEditor(data)
-      post('/send', { channel, data }).catch(err => console.error('[remote] send', channel, err))
+      // Order matters and these are separate HTTP requests, which can land in
+      // either order. Changing the time sends pause then start: if start got
+      // there first it was ignored for already running, then pause stopped
+      // the clock, and the game sat frozen at the new time. Queue them.
+      sendQueue = sendQueue
+        .then(() => post('/send', { channel, data }))
+        .catch(err => console.error('[remote] send', channel, err))
     },
     async invoke (channel) {
       const args = Array.prototype.slice.call(arguments, 1)

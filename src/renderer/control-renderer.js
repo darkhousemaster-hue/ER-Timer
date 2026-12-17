@@ -254,6 +254,12 @@ async function boot() {
   setupAnnotateDrops()
   validateNumberFolders()
   setTimeout(() => {
+    // Everything below exists to prime timer windows that were just created
+    // when the app opened. A phone opening this window joins a session that
+    // is already under way, and running any of it would reset the clock mid
+    // game, re-push styles, and put hints the GM had cleared back on the
+    // players' screens. It takes what is already happening instead.
+    if (window.ERT_REMOTE) { adoptTimerState(); return }
     window.api.send('timer-tick', { digits: state.digits })
     // Sync current time with main process timer engine
     window.api.send('timer-reset', { seconds: digitsToSeconds(state.digits) })
@@ -362,6 +368,26 @@ function resetTimer() {
   window.api.send('timer-reset', { seconds: digitsToSeconds(state.resetDigits) })
   scheduleSave()
 }
+
+// A phone has no idea whether the clock is running until it asks.
+async function adoptTimerState() {
+  try {
+    const t = await window.api.invoke('get-timer-state')
+    if (!t) return
+    state.timerRunning = !!t.running
+    if (Array.isArray(t.digits)) { state.digits = t.digits; renderDigits() }
+    renderTransport()
+  } catch (err) { /* older timer, leave the button alone */ }
+}
+
+// Started, paused or reset, by this window or another one. Without this a
+// phone would think the clock was stopped, and changing the time on it would
+// leave the clock sitting at the new time instead of running on from it.
+window.api.on('timer-state', data => {
+  if (!data) return
+  state.timerRunning = !!data.running
+  renderTransport()
+})
 
 // Receive tick from main process — update display and handle countdown sound
 window.api.on('timer-tick-control', data => {

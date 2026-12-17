@@ -4,3 +4,4 @@ out/
 data/
 .DS_Store
 *.log
+.local/

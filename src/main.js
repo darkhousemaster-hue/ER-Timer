@@ -516,6 +516,23 @@ function secondsToDigits(s) {
           String(Math.floor(ss/10)), String(ss%10)]
 }
 
+// The clock lives here, and the control windows only mirror it for their
+// Start/Pause button. A phone joining mid-game has no idea what is happening,
+// and a desktop window must not be left showing Start while the clock runs,
+// so every change is announced to all of them.
+function broadcastTimerState() {
+  controlSend('timer-state', {
+    running: nodeTimerRunning,
+    seconds: nodeTimerSeconds,
+    digits:  secondsToDigits(Math.max(0, nodeTimerSeconds))
+  })
+}
+handleInvoke('get-timer-state', () => ({
+  running: nodeTimerRunning,
+  seconds: nodeTimerSeconds,
+  digits:  secondsToDigits(Math.max(0, nodeTimerSeconds))
+}))
+
 ipcMain.on('timer-start', (e, { seconds }) => {
   if (nodeTimerRunning) return
   nodeTimerSeconds = seconds
@@ -526,6 +543,7 @@ ipcMain.on('timer-start', (e, { seconds }) => {
       nodeTimerRunning = false
       nodeTimerInterval = null
       sendToAll('timer-tick', { digits: secondsToDigits(0) })
+      broadcastTimerState()
       setTimeout(() => controlSend('timer-gameover'), 500)
       return
     }
@@ -536,11 +554,13 @@ ipcMain.on('timer-start', (e, { seconds }) => {
     nodeTimerInterval = setTimeout(tick, 1000)
   }
   nodeTimerInterval = setTimeout(tick, 1000)
+  broadcastTimerState()
 })
 
 ipcMain.on('timer-pause', () => {
   clearTimeout(nodeTimerInterval); nodeTimerInterval = null
   nodeTimerRunning = false
+  broadcastTimerState()
 })
 
 ipcMain.on('timer-reset', (e, { seconds }) => {
@@ -550,6 +570,7 @@ ipcMain.on('timer-reset', (e, { seconds }) => {
   const digits = secondsToDigits(seconds)
   sendToAll('timer-tick', { digits })
   controlSend('timer-tick-control', { digits, secs: seconds })
+  broadcastTimerState()
 })
 
 // Legacy: renderer still sends timer-tick for digit display sync
