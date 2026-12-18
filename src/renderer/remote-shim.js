@@ -41,6 +41,11 @@
       // The draw editor is a window on the desktop. Here it has to stay
       // inside this page, so this one channel never reaches the server.
       if (channel === 'open-annotate') return openEditor(data)
+      // The draw editor sends its finished picture and closes itself in the
+      // same breath. Here it is a frame inside this page, and closing it
+      // destroys the request along with it, so the drawing never arrived.
+      // Hand it to the page instead, which is not going anywhere.
+      if (IN_FRAME) return parent.postMessage({ ertRelay: { channel, data } }, location.origin)
       // Order matters and these are separate HTTP requests, which can land in
       // either order. Changing the time sends pause then start: if start got
       // there first it was ignored for already running, then pause stopped
@@ -158,6 +163,12 @@
   window.addEventListener('message', ev => {
     if (ev.origin !== location.origin || !ev.data) return
     if (ev.data.ertAnnotateInit && IN_FRAME) dispatch('annotate-init', ev.data.ertAnnotateInit)
+    // Something the editor wanted sent before it closed. Send it from here,
+    // where the request will live long enough to arrive.
+    if (ev.data.ertRelay && !IN_FRAME) {
+      const { channel, data } = ev.data.ertRelay
+      if (channel && channel !== 'open-annotate') window.api.send(channel, data)
+    }
     if (ev.data.ertClose && !IN_FRAME) {
       document.querySelectorAll('.ert-editor-overlay').forEach(el => el.remove())
     }
