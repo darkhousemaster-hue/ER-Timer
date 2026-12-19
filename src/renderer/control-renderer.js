@@ -292,6 +292,7 @@ function scheduleSave() {
   }
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
+    if (window.ERT_REMOTE) return   // see saveWithBounds
     const toSave = JSON.parse(JSON.stringify(state))
     toSave.timerRunning = false
     window.api.invoke('state-save', toSave)
@@ -2055,6 +2056,11 @@ window.api.on('save-layout', data => {
 // (beforeunload can't await, so we save proactively)
 // ════════════════════════════════════════════════════════
 async function saveWithBounds() {
+  // A phone never writes the config. It holds it as it was when its page
+  // loaded and is never told about pictures or settings added afterwards, so
+  // saving from here would put that stale copy back over the real one every
+  // five seconds and wipe the GM's library. The timer computer owns the file.
+  if (window.ERT_REMOTE) return
   try {
     const bounds = await window.api.invoke('get-window-bounds')
     state.windowBounds = bounds

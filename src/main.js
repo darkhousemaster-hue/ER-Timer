@@ -37,9 +37,42 @@ function loadState() {
   try { return JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')) }
   catch { return null }
 }
+const BACKUP_DIR = path.join(USER_DATA, 'state-backups')
+const KEEP_BACKUPS = 20
+
+// The clock and the window position change constantly, so comparing the whole
+// file would make a backup every few seconds and bury the useful ones.
+function settingsFingerprint(text) {
+  try {
+    const o = JSON.parse(text)
+    delete o.digits; delete o.windowBounds; delete o.timerRunning
+    if (Array.isArray(o.rooms)) o.rooms.forEach(r => {
+      delete r.currentTextHint; delete r.currentImageHint
+    })
+    return JSON.stringify(o)
+  } catch { return text }
+}
+
 function saveState(state) {
   fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true })
-  fs.writeFileSync(DATA_PATH, JSON.stringify(state, null, 2))
+  const next = JSON.stringify(state, null, 2)
+  // This one file holds the GM's whole setup: the picture library, the
+  // background, the sounds, the presets. It was written straight over itself
+  // with nothing to go back to, so losing it lost everything. Keep the last
+  // few versions from before each real change.
+  try {
+    const prev = fs.existsSync(DATA_PATH) ? fs.readFileSync(DATA_PATH, 'utf8') : null
+    if (prev && settingsFingerprint(prev) !== settingsFingerprint(next)) {
+      fs.mkdirSync(BACKUP_DIR, { recursive: true })
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      fs.writeFileSync(path.join(BACKUP_DIR, `state-${stamp}.json`), prev)
+      const old = fs.readdirSync(BACKUP_DIR)
+        .filter(f => /^state-.*\.json$/.test(f)).sort()
+      old.slice(0, Math.max(0, old.length - KEEP_BACKUPS))
+         .forEach(f => { try { fs.unlinkSync(path.join(BACKUP_DIR, f)) } catch {} })
+    }
+  } catch { /* a backup going wrong must never stop the save itself */ }
+  fs.writeFileSync(DATA_PATH, next)
 }
 
 // Send to a specific room's main window + all its mirrors
@@ -751,6 +784,17 @@ const remoteHandlers = {
   // A phone's button press, replayed as if the desktop window had sent it.
   onSend: (channel, data) => ipcMain.emit(channel, remoteEvent(), data),
   onInvoke: (channel, args) => {
+    // A phone must never write the config. Every control window saves the
+    // whole thing every few seconds, and a phone only knows it as it was when
+    // its page loaded: it learns about new pictures and settings never. Left
+    // alone it quietly stamps that stale copy over the real one, and a tab
+    // forgotten on a phone wipes the library again every five seconds.
+    // Refused here, not just in the page, because a phone already open is
+    // still running the old page and cannot be fixed by an update.
+    if (channel === 'state-save') {
+      remoteLog.warn('[remote] refused state-save from a phone')
+      return { refused: 'the remote does not save settings' }
+    }
     const fn = invokeHandlers[channel]
     if (!fn) throw new Error(`unknown channel ${channel}`)
     return fn(remoteEvent(), ...args)
