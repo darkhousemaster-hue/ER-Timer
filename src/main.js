@@ -777,6 +777,9 @@ handleInvoke('get-app-version',       ()      => app.getVersion())
 // Off at every start, so a server is only ever listening because the GM asked
 // for one in this session, and the key in the QR code is new every time.
 const remoteLog = require('electron-log')
+const REMOTE_REFUSES = new Set([
+  'state-save', 'restore-state-backup', 'restart-app', 'scan-picture-tree'
+])
 const remoteEvent = () => ({ sender: controlWin && !controlWin.isDestroyed()
   ? controlWin.webContents : null })
 
@@ -791,9 +794,12 @@ const remoteHandlers = {
     // forgotten on a phone wipes the library again every five seconds.
     // Refused here, not just in the page, because a phone already open is
     // still running the old page and cannot be fixed by an update.
-    if (channel === 'state-save') {
-      remoteLog.warn('[remote] refused state-save from a phone')
-      return { refused: 'the remote does not save settings' }
+    // state-save: see above. The rest either reach into the setup or take
+    // over the timer computer itself, and a native folder dialog opened from
+    // a phone would simply hang the PC with nobody in front of it.
+    if (REMOTE_REFUSES.has(channel)) {
+      remoteLog.warn(`[remote] refused ${channel} from a phone`)
+      return { refused: 'the remote cannot do that, use the timer computer' }
     }
     const fn = invokeHandlers[channel]
     if (!fn) throw new Error(`unknown channel ${channel}`)
@@ -866,6 +872,124 @@ handleInvoke('rename-folder', (e, oldPath, newName) => {
   fs.renameSync(oldPath, newPath)
   return newPath
 })
+// ── Getting a lost setup back ──────────────────────────────────────────
+const IMG_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']
+const newId = () => '_' + Math.random().toString(36).slice(2, 9)
+
+function picturesIn (dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter(d => d.isFile() && IMG_EXT.includes(path.extname(d.name).toLowerCase()))
+      .map(d => path.join(dir, d.name))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  } catch { return [] }
+}
+function foldersIn (dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter(d => d.isDirectory() && !d.name.startsWith('.'))
+      .map(d => path.join(dir, d.name))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  } catch { return [] }
+}
+
+// Turn a folder of pictures back into phases and riddles. Pictures are picked
+// per riddle from a file dialog, so a GM's folders already follow the game:
+// a folder of folders is phases holding riddles, a folder of pictures is one
+// riddle. Names come from the folders, which is usually what they were.
+function scanPictureTree (root) {
+  const phases = []
+  const loose  = picturesIn(root)
+  if (loose.length) {
+    phases.push({ id: newId(), name: path.basename(root), room: 0,
+                  riddles: [{ id: newId(), name: path.basename(root), hints: loose }] })
+  }
+  foldersIn(root).forEach(sub => {
+    const riddles = []
+    const own = picturesIn(sub)
+    if (own.length) riddles.push({ id: newId(), name: path.basename(sub), hints: own })
+    foldersIn(sub).forEach(deep => {
+      const imgs = picturesIn(deep)
+      if (imgs.length) riddles.push({ id: newId(), name: path.basename(deep), hints: imgs })
+    })
+    if (riddles.length) phases.push({ id: newId(), name: path.basename(sub), room: 0, riddles })
+  })
+  return phases
+}
+
+function describeState (text) {
+  const s = JSON.parse(text)
+  return {
+    phases:   (s.phases || []).length,
+    pictures: (s.phases || []).reduce((n, p) =>
+                 n + (p.riddles || []).reduce((m, r) => m + (r.hints || []).length, 0), 0),
+    presets:  (s.presets || []).length,
+    styles:   (s.numberFolders || []).length,
+    bg:       !!(s.settings && s.settings.bgImage)
+  }
+}
+
+handleInvoke('list-state-backups', () => {
+  try {
+    return fs.readdirSync(BACKUP_DIR)
+      .filter(f => /^state-.*\.json$/.test(f))
+      .sort().reverse()
+      .map(f => {
+        const full = path.join(BACKUP_DIR, f)
+        let about = { phases: 0, pictures: 0, presets: 0, styles: 0, bg: false, broken: true }
+        try { about = { ...describeState(fs.readFileSync(full, 'utf8')), broken: false } } catch {}
+        return { file: f, when: fs.statSync(full).mtime.toISOString(), ...about }
+      })
+  } catch { return [] }
+})
+
+handleInvoke('restore-state-backup', (e, file) => {
+  const full = path.join(BACKUP_DIR, path.basename(String(file || '')))
+  if (!fs.existsSync(full)) return { ok: false, error: 'that backup is not there any more' }
+  let text
+  try { text = fs.readFileSync(full, 'utf8'); JSON.parse(text) }
+  catch { return { ok: false, error: 'that backup cannot be read' } }
+  // Putting one back is itself undoable: whatever it replaces becomes a backup.
+  try {
+    if (fs.existsSync(DATA_PATH)) {
+      fs.mkdirSync(BACKUP_DIR, { recursive: true })
+      fs.writeFileSync(path.join(BACKUP_DIR,
+        'state-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'),
+        fs.readFileSync(DATA_PATH, 'utf8'))
+    }
+  } catch {}
+  fs.writeFileSync(DATA_PATH, text)
+  // The windows still open are holding the setup that was just replaced, and
+  // they save every few seconds. Without this they would put it straight back
+  // over the restored one before the app has finished restarting.
+  controlSend('state-frozen', true)
+  return { ok: true }
+})
+
+// Restoring touches every window, so the app comes up fresh on the old setup.
+handleInvoke('restart-app', () => {
+  setTimeout(() => { app.relaunch(); app.exit(0) }, 150)
+  return { ok: true }
+})
+
+handleInvoke('scan-picture-tree', async () => {
+  const res = await dialog.showOpenDialog(controlWin, { properties: ['openDirectory'] })
+  if (res.canceled || !res.filePaths.length) return null
+  const root = res.filePaths[0]
+  const phases = scanPictureTree(root)
+  phases.forEach(ph => ph.riddles.forEach(r =>
+    r.hints.forEach(h => remote.allowRoot(path.dirname(h)))))
+  return { root, phases }
+})
+
+// The digit styles are the app's own files and outlive any lost setup.
+handleInvoke('scan-number-styles', () => {
+  const dir = path.join(USER_DATA, 'number-styles')
+  return foldersIn(dir)
+    .filter(f => picturesIn(f).length)
+    .map(f => ({ name: path.basename(f), path: '::userData::/number-styles/' + path.basename(f) }))
+})
+
 // Manual update check triggered from settings button
 ipcMain.on('check-for-updates', () => {
   if (app.isPackaged) {

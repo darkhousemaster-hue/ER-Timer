@@ -292,7 +292,7 @@ function scheduleSave() {
   }
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    if (window.ERT_REMOTE) return   // see saveWithBounds
+    if (window.ERT_REMOTE || window.ertSavingFrozen) return   // see saveWithBounds
     const toSave = JSON.parse(JSON.stringify(state))
     toSave.timerRunning = false
     window.api.invoke('state-save', toSave)
@@ -2061,6 +2061,8 @@ async function saveWithBounds() {
   // saving from here would put that stale copy back over the real one every
   // five seconds and wipe the GM's library. The timer computer owns the file.
   if (window.ERT_REMOTE) return
+  // A setup was just restored and this window still holds the old one.
+  if (window.ertSavingFrozen) return
   try {
     const bounds = await window.api.invoke('get-window-bounds')
     state.windowBounds = bounds
@@ -2198,3 +2200,102 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
   }
   updateClearButton(roomIndex)
 })
+
+// ════════════════════════════════════════════════════════
+// RESTORE: an earlier setup, or a gallery rebuilt from folders
+// ════════════════════════════════════════════════════════
+;(function setupRestore () {
+  const btn = document.getElementById('btn-restore')
+  const overlay = document.getElementById('restore-overlay')
+  if (!btn || !overlay) return
+  // Both of these reach into the timer computer's own files and restart it.
+  if (window.ERT_REMOTE) { btn.style.display = 'none'; return }
+
+  const listEl  = document.getElementById('restore-list')
+  const foundEl = document.getElementById('rebuild-found')
+  const show = on => { overlay.style.display = on ? 'flex' : 'none' }
+
+  const when = iso => {
+    const d = new Date(iso)
+    const today = new Date()
+    const sameDay = d.toDateString() === today.toDateString()
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    return sameDay ? `today ${time}` : `${d.toLocaleDateString()} ${time}`
+  }
+  const describe = b => {
+    if (b.broken) return 'cannot be read'
+    const bits = []
+    bits.push(`${b.pictures} picture${b.pictures === 1 ? '' : 's'} in ${b.phases} phase${b.phases === 1 ? '' : 's'}`)
+    if (b.bg) bits.push('background')
+    if (b.presets) bits.push(`${b.presets} preset${b.presets === 1 ? '' : 's'}`)
+    if (b.styles) bits.push(`${b.styles} number style${b.styles === 1 ? '' : 's'}`)
+    return bits.join(', ')
+  }
+
+  async function loadList () {
+    listEl.textContent = 'Looking\u2026'
+    let backups = []
+    try { backups = await window.api.invoke('list-state-backups') } catch {}
+    if (!backups || !backups.length) {
+      listEl.innerHTML = '<p style="margin:0;color:#777;">No backups yet. The timer starts keeping them from this version on, so the next change you make leaves one behind.</p>'
+      return
+    }
+    listEl.innerHTML = ''
+    backups.forEach(b => {
+      const row = document.createElement('div')
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid #f0f0f5;'
+      const txt = document.createElement('div')
+      txt.style.cssText = 'flex:1;line-height:1.4;'
+      txt.innerHTML = `<strong style="color:#1a1a2e;">${when(b.when)}</strong><br><span style="color:#777;font-size:11.5px;">${describe(b)}</span>`
+      const put = document.createElement('button')
+      put.textContent = 'Put this back'
+      put.style.cssText = 'padding:6px 12px;border:1px solid #1a1a2e;border-radius:6px;background:#fff;color:#1a1a2e;font-size:11.5px;cursor:pointer;font-family:inherit;font-weight:600;white-space:nowrap;'
+      put.disabled = !!b.broken
+      if (b.broken) put.style.opacity = '.4'
+      put.onclick = async () => {
+        if (!confirm(`Put the setup from ${when(b.when)} back?\n\n${describe(b)}\n\nThe timer restarts. What you have now is kept as a backup, so this can be undone.`)) return
+        put.textContent = 'Restoring\u2026'
+        const res = await window.api.invoke('restore-state-backup', b.file)
+        if (!res || !res.ok) { alert((res && res.error) || 'that did not work'); put.textContent = 'Put this back'; return }
+        await window.api.invoke('restart-app')
+      }
+      row.appendChild(txt); row.appendChild(put)
+      listEl.appendChild(row)
+    })
+  }
+
+  document.getElementById('btn-rebuild-pick').onclick = async () => {
+    foundEl.textContent = 'Reading the folder\u2026'
+    let res = null
+    try { res = await window.api.invoke('scan-picture-tree') } catch {}
+    if (!res) { foundEl.textContent = ''; return }
+    const pics = res.phases.reduce((n, p) =>
+      n + p.riddles.reduce((m, r) => m + r.hints.length, 0), 0)
+    if (!pics) {
+      foundEl.innerHTML = `<span style="color:#c44;">No pictures in that folder.</span>`
+      return
+    }
+    const names = res.phases.map(p =>
+      `${p.name} (${p.riddles.map(r => r.name).join(', ')})`).join('<br>')
+    foundEl.innerHTML =
+      `<strong style="color:#1a1a2e;">${pics} pictures in ${res.phases.length} phase${res.phases.length === 1 ? '' : 's'}:</strong><br>` +
+      `<span style="color:#777;">${names}</span><br>`
+    const add = document.createElement('button')
+    add.textContent = 'Add these to the gallery'
+    add.style.cssText = 'margin-top:10px;padding:7px 14px;border:1px solid #2a7;border-radius:7px;background:#2a7;color:#fff;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;'
+    add.onclick = () => {
+      res.phases.forEach(p => state.phases.push(p))
+      renderGallery()
+      scheduleSave()
+      foundEl.innerHTML = `<span style="color:#2a7;font-weight:600;">Added. ${pics} pictures are back in the gallery.</span>`
+    }
+    foundEl.appendChild(add)
+  }
+
+  btn.onclick = () => { show(true); foundEl.textContent = ''; loadList() }
+  document.getElementById('btn-restore-close').onclick = () => show(false)
+  overlay.onclick = e => { if (e.target === overlay) show(false) }
+})()
+
+// A restore has landed: stop writing, the app is about to come back up on it.
+window.api.on('state-frozen', () => { window.ertSavingFrozen = true })
