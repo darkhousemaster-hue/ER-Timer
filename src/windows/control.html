@@ -125,7 +125,6 @@
     <h2 class="section-title">Settings</h2>
     <div style="display:flex;gap:12px;align-items:center">
       <button id="btn-manager-toggle" style="padding:5px 12px;border:1px solid #1a1a2e;border-radius:6px;background:#1a1a2e;color:#fff;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">🔒 Manager Mode</button>
-      <button id="btn-restore" title="Put an earlier setup back, or rebuild the gallery from a folder" style="padding:5px 12px;border:1px solid #1a1a2e;border-radius:6px;background:#fff;color:#1a1a2e;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">Restore</button>
       <button id="btn-remote" title="Run this control window on a phone" style="padding:5px 12px;border:1px solid #1a1a2e;border-radius:6px;background:#fff;color:#1a1a2e;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;">Remote</button>
       <label class="toggle-row">
         <span>2 Rooms</span>
@@ -151,6 +150,12 @@
           <span>Remember size &amp; position</span>
         </label>
         <button id="btn-reset-window-pos">Reset</button>
+      </div>
+
+      <div class="ss-row">
+        <label>Setup <span class="tip" data-tip="The timer keeps a copy of your whole setup before every change you make, plus one from the start of each day for the last month. Restore puts any of them back. It can also rebuild the picture gallery from the folders on this computer if there is nothing to go back to.">?</span></label>
+        <button id="btn-restore">Restore a backup&hellip;</button>
+        <span id="lbl-backup-count" style="font-size:11px;color:#777;margin-left:4px;"></span>
       </div>
 
       <div class="ss-row">

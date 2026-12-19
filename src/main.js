@@ -38,7 +38,8 @@ function loadState() {
   catch { return null }
 }
 const BACKUP_DIR = path.join(USER_DATA, 'state-backups')
-const KEEP_BACKUPS = 20
+const KEEP_BACKUPS = 20   // the most recent changes
+const KEEP_DAYS    = 30   // plus the first of each day, going back a month
 
 // The clock and the window position change constantly, so comparing the whole
 // file would make a backup every few seconds and bury the useful ones.
@@ -51,6 +52,48 @@ function settingsFingerprint(text) {
     })
     return JSON.stringify(o)
   } catch { return text }
+}
+
+// Keep the recent ones, and the first of each day beyond that. Twenty alone
+// covers only the last twenty edits, which during an afternoon of setting a
+// room up can be a single hour: no use for going back to "how it was last
+// week". The daily keepers make that possible without the folder growing.
+function pruneBackups () {
+  let files
+  try {
+    files = fs.readdirSync(BACKUP_DIR).filter(f => /^state-.*\.json$/.test(f)).sort()
+  } catch { return }
+  const keep = new Set(files.slice(-KEEP_BACKUPS))
+  const firstOfDay = new Map()
+  files.forEach(f => {
+    const day = f.slice(6, 16)                    // state-YYYY-MM-DD...
+    if (!firstOfDay.has(day)) firstOfDay.set(day, f)
+  })
+  ;[...firstOfDay.values()].slice(-KEEP_DAYS).forEach(f => keep.add(f))
+  files.forEach(f => {
+    if (!keep.has(f)) { try { fs.unlinkSync(path.join(BACKUP_DIR, f)) } catch {} }
+  })
+}
+
+// A copy from before anything in this session touched it. Without it, a
+// timer that is opened, wrecked and closed again leaves nothing to go back
+// to, because backups are only written when something actually changes.
+function snapshotState (why) {
+  try {
+    if (!fs.existsSync(DATA_PATH)) return
+    const cur = fs.readFileSync(DATA_PATH, 'utf8')
+    fs.mkdirSync(BACKUP_DIR, { recursive: true })
+    const newest = fs.readdirSync(BACKUP_DIR)
+      .filter(f => /^state-.*\.json$/.test(f)).sort().pop()
+    if (newest) {
+      const prev = fs.readFileSync(path.join(BACKUP_DIR, newest), 'utf8')
+      if (settingsFingerprint(prev) === settingsFingerprint(cur)) return
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    fs.writeFileSync(path.join(BACKUP_DIR, `state-${stamp}.json`), cur)
+    pruneBackups()
+    require('electron-log').info(`[backup] snapshot taken (${why})`)
+  } catch (err) { try { require('electron-log').warn('[backup] snapshot failed', err) } catch {} }
 }
 
 function saveState(state) {
@@ -66,10 +109,7 @@ function saveState(state) {
       fs.mkdirSync(BACKUP_DIR, { recursive: true })
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
       fs.writeFileSync(path.join(BACKUP_DIR, `state-${stamp}.json`), prev)
-      const old = fs.readdirSync(BACKUP_DIR)
-        .filter(f => /^state-.*\.json$/.test(f)).sort()
-      old.slice(0, Math.max(0, old.length - KEEP_BACKUPS))
-         .forEach(f => { try { fs.unlinkSync(path.join(BACKUP_DIR, f)) } catch {} })
+      pruneBackups()
     }
   } catch { /* a backup going wrong must never stop the save itself */ }
   fs.writeFileSync(DATA_PATH, next)
@@ -181,6 +221,9 @@ function closeTimerWin2() {
 }
 
 app.whenReady().then(() => {
+  // Before this session touches anything, so there is always a way back to
+  // how the timer was when it was opened.
+  snapshotState('app start')
   const saved = loadState()
   const wb = saved?.windowBounds || {}
   const displays = screen.getAllDisplays()

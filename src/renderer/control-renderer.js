@@ -2266,7 +2266,7 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
 
   // Nobody should have to guess which folder to point at, least of all when
   // their setup has just gone missing.
-  document.getElementById('btn-rebuild-find').onclick = async () => {
+  async function findPictures () {
     foundEl.textContent = 'Looking through your pictures\u2026'
     let hits = []
     try { hits = await window.api.invoke('find-picture-folders') } catch {}
@@ -2289,6 +2289,7 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
       foundEl.appendChild(row)
     })
   }
+  document.getElementById('btn-rebuild-find').onclick = findPictures
 
   async function showScan (folder) {
     foundEl.textContent = 'Reading the folder\u2026'
@@ -2342,9 +2343,29 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
 
   document.getElementById('btn-rebuild-pick').onclick = () => showScan(null)
 
-  btn.onclick = () => { show(true); foundEl.textContent = ''; loadList() }
-  document.getElementById('btn-restore-close').onclick = () => show(false)
-  overlay.onclick = e => { if (e.target === overlay) show(false) }
+  // The search runs on its own. Someone opening this has lost something and
+  // should not have to ask the app to go looking.
+  btn.onclick = () => { show(true); loadList(); findPictures() }
+  document.getElementById('btn-restore-close').onclick = () => { show(false); showBackupCount() }
+  overlay.onclick = e => { if (e.target === overlay) { show(false); showBackupCount() } }
+
+  // Say so in the settings, so it is visible that the setup is being kept
+  // without having to open anything.
+  async function showBackupCount () {
+    const lbl = document.getElementById('lbl-backup-count')
+    if (!lbl) return
+    try {
+      const list = await window.api.invoke('list-state-backups')
+      if (!list || !list.length) { lbl.textContent = ''; return }
+      const newest = new Date(list[0].when)
+      const today = newest.toDateString() === new Date().toDateString()
+      lbl.textContent = `${list.length} saved, newest ` +
+        (today ? newest.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+               : newest.toLocaleDateString())
+    } catch { lbl.textContent = '' }
+  }
+  showBackupCount()
+  window.api.on('phases-added', () => showBackupCount())
 })()
 
 // A restore has landed: stop writing, the app is about to come back up on it.
