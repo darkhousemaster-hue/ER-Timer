@@ -2309,11 +2309,17 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
     const add = document.createElement('button')
     add.textContent = 'Add these to the gallery'
     add.style.cssText = 'margin-top:10px;padding:7px 14px;border:1px solid #2a7;border-radius:7px;background:#2a7;color:#fff;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;'
-    add.onclick = () => {
-      res.phases.forEach(p => state.phases.push(p))
-      renderGallery()
-      scheduleSave()
-      foundEl.innerHTML = `<span style="color:#2a7;font-weight:600;">Added. ${pics} pictures are back in the gallery.</span>`
+    add.onclick = async () => {
+      add.disabled = true
+      add.textContent = 'Adding\u2026'
+      // The app writes this, not the window: it has to survive a phone doing
+      // the rebuild, and a phone is not allowed to save the setup.
+      const out = await window.api.invoke('add-phases', res.phases)
+      if (!out || !out.ok) {
+        foundEl.innerHTML = `<span style="color:#c44;">${(out && out.error) || 'that did not work'}</span>`
+        return
+      }
+      foundEl.innerHTML = `<span style="color:#2a7;font-weight:600;">Added. ${out.pictures} pictures are back in the gallery.</span>`
     }
     foundEl.appendChild(add)
   }
@@ -2327,3 +2333,10 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
 
 // A restore has landed: stop writing, the app is about to come back up on it.
 window.api.on('state-frozen', () => { window.ertSavingFrozen = true })
+
+// The app added rebuilt phases. Take them, or this window's next save drops them.
+window.api.on('phases-added', list => {
+  if (!Array.isArray(list)) return
+  list.forEach(p => { if (!state.phases.some(x => x.id === p.id)) state.phases.push(p) })
+  renderGallery()
+})

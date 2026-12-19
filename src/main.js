@@ -778,7 +778,7 @@ handleInvoke('get-app-version',       ()      => app.getVersion())
 // for one in this session, and the key in the QR code is new every time.
 const remoteLog = require('electron-log')
 const REMOTE_REFUSES = new Set([
-  'state-save', 'restore-state-backup', 'restart-app', 'scan-picture-tree'
+  'state-save', 'restore-state-backup', 'restart-app'
 ])
 const remoteEvent = () => ({ sender: controlWin && !controlWin.isDestroyed()
   ? controlWin.webContents : null })
@@ -797,7 +797,8 @@ const remoteHandlers = {
     // state-save: see above. The rest either reach into the setup or take
     // over the timer computer itself, and a native folder dialog opened from
     // a phone would simply hang the PC with nobody in front of it.
-    if (REMOTE_REFUSES.has(channel)) {
+    const opensADialog = channel === 'scan-picture-tree' && !(args && args[0])
+    if (REMOTE_REFUSES.has(channel) || opensADialog) {
       remoteLog.warn(`[remote] refused ${channel} from a phone`)
       return { refused: 'the remote cannot do that, use the timer computer' }
     }
@@ -1006,6 +1007,40 @@ handleInvoke('scan-picture-tree', async (e, folder) => {
 // The digit styles are the app's own files and outlive any lost setup.
 // Looking for the pictures so nobody has to guess a path. Checks the places
 // pictures actually live and reports the folders that hold some.
+// Adding rebuilt phases goes through here rather than through a whole-state
+// save. It only ever appends, so it is safe from a phone in a way that
+// writing the entire setup never is, and the windows already open are told
+// about it so their next save does not drop it again.
+handleInvoke('add-phases', (e, phases) => {
+  if (!Array.isArray(phases) || !phases.length) return { ok: false, error: 'nothing to add' }
+  if (phases.length > 200) return { ok: false, error: 'too many phases at once' }
+  const clean = []
+  phases.forEach(p => {
+    const riddles = (Array.isArray(p.riddles) ? p.riddles : []).map(r => ({
+      id: String(r.id || newId()).slice(0, 40),
+      name: String(r.name || 'Riddle').slice(0, 120),
+      hints: (Array.isArray(r.hints) ? r.hints : [])
+        .filter(h => typeof h === 'string' && IMG_EXT.includes(path.extname(h).toLowerCase()))
+        .slice(0, 500)
+    })).filter(r => r.hints.length)
+    if (riddles.length) clean.push({
+      id: String(p.id || newId()).slice(0, 40),
+      name: String(p.name || 'Phase').slice(0, 120),
+      room: p.room === 1 ? 1 : 0,
+      riddles
+    })
+  })
+  if (!clean.length) return { ok: false, error: 'no pictures in that' }
+  const st = loadState() || {}
+  st.phases = (st.phases || []).concat(clean)
+  saveState(st)
+  clean.forEach(p => p.riddles.forEach(r =>
+    r.hints.forEach(h => remote.allowRoot(path.dirname(h)))))
+  controlSend('phases-added', clean)
+  const pics = clean.reduce((n, p) => n + p.riddles.reduce((m, r) => m + r.hints.length, 0), 0)
+  return { ok: true, phases: clean.length, pictures: pics }
+})
+
 handleInvoke('find-picture-folders', () => {
   const tryPaths = []
   const add = p => { if (p && !tryPaths.includes(p)) tryPaths.push(p) }
