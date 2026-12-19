@@ -1041,17 +1041,20 @@ handleInvoke('add-phases', (e, phases) => {
   return { ok: true, phases: clean.length, pictures: pics }
 })
 
-handleInvoke('find-picture-folders', () => {
-  const tryPaths = []
+handleInvoke('find-picture-folders', (e, only) => {
+  const tryPaths = Array.isArray(only) ? only.slice() : []
   const add = p => { if (p && !tryPaths.includes(p)) tryPaths.push(p) }
-  ;['pictures', 'desktop', 'documents', 'downloads', 'home'].forEach(k => {
-    try { add(app.getPath(k)) } catch {}
-  })
-  try {
-    const home = app.getPath('home')
-    foldersIn(home).filter(d => /onedrive/i.test(path.basename(d)))
-      .forEach(od => foldersIn(od).forEach(add))
-  } catch {}
+  if (!tryPaths.length) {
+    ;['pictures', 'desktop', 'documents', 'downloads', 'home'].forEach(k => {
+      try { add(app.getPath(k)) } catch {}
+    })
+    try {
+      const home = app.getPath('home')
+      foldersIn(home).filter(d => /onedrive/i.test(path.basename(d)))
+        .forEach(od => foldersIn(od).forEach(add))
+    } catch {}
+  }
+  const scanRoots = tryPaths.slice()
 
   const hits = new Map()
   tryPaths.forEach(root => {
@@ -1065,10 +1068,27 @@ handleInvoke('find-picture-folders', () => {
       hits.set(offer, (hits.get(offer) || 0) + images.length)
     })
   })
+  // A library is usually a folder of folders: six themes side by side, say.
+  // Offer the one above them as well, so the whole lot can come back in one
+  // go instead of six, without hiding the parts.
+  const rolled = new Map()
+  ;[...hits.keys()].forEach(dir => {
+    const parent = path.dirname(dir)
+    if (scanRoots.some(r => path.resolve(r) === path.resolve(parent))) return
+    if (path.resolve(parent) === path.resolve(dir)) return
+    const group = rolled.get(parent) || { kids: 0, pictures: 0 }
+    group.kids++
+    group.pictures += hits.get(dir)
+    rolled.set(parent, group)
+  })
+  rolled.forEach((g, parent) => {
+    if (g.kids >= 2 && !hits.has(parent)) hits.set(parent, g.pictures)
+  })
+
   return [...hits.entries()]
     .filter(([p]) => !p.includes('state-backups'))
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 12)
+    .slice(0, 14)
     .map(([p, n]) => ({ path: p, pictures: n }))
 })
 

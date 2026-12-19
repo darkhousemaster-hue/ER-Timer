@@ -2306,6 +2306,22 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
     foundEl.innerHTML =
       `<strong style="color:#1a1a2e;">${pics} pictures in ${res.phases.length} phase${res.phases.length === 1 ? '' : 's'}:</strong><br>` +
       `<span style="color:#777;">${names}</span><br>`
+    // A path is a poor way to recognise your own pictures. Show them.
+    const strip = document.createElement('div')
+    strip.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;margin-top:9px;'
+    const sample = []
+    res.phases.forEach(p => p.riddles.forEach(r => r.hints.forEach(h => sample.push(h))))
+    const every = Math.max(1, Math.floor(sample.length / 12))
+    sample.filter((_, i) => i % every === 0).slice(0, 12).forEach(src => {
+      const im = document.createElement('img')
+      im.src = src
+      im.loading = 'lazy'; im.decoding = 'async'
+      im.title = src
+      im.style.cssText = 'width:52px;height:52px;object-fit:cover;border-radius:5px;border:1px solid #ddd;background:#f4f4f8;'
+      strip.appendChild(im)
+    })
+    foundEl.appendChild(strip)
+
     const add = document.createElement('button')
     add.textContent = 'Add these to the gallery'
     add.style.cssText = 'margin-top:10px;padding:7px 14px;border:1px solid #2a7;border-radius:7px;background:#2a7;color:#fff;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600;'
