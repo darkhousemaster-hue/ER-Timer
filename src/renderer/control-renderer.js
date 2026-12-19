@@ -2264,10 +2264,36 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
     })
   }
 
-  document.getElementById('btn-rebuild-pick').onclick = async () => {
+  // Nobody should have to guess which folder to point at, least of all when
+  // their setup has just gone missing.
+  document.getElementById('btn-rebuild-find').onclick = async () => {
+    foundEl.textContent = 'Looking through your pictures\u2026'
+    let hits = []
+    try { hits = await window.api.invoke('find-picture-folders') } catch {}
+    if (!hits || !hits.length) {
+      foundEl.innerHTML = '<span style="color:#c44;">No folders with pictures turned up. Use Choose a folder and point at them.</span>'
+      return
+    }
+    foundEl.innerHTML = '<strong style="color:#1a1a2e;">Folders with pictures in them:</strong>'
+    hits.forEach(h => {
+      const row = document.createElement('div')
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid #f0f0f5;'
+      const txt = document.createElement('div')
+      txt.style.cssText = 'flex:1;line-height:1.35;word-break:break-all;'
+      txt.innerHTML = `<span style="color:#1a1a2e;">${h.path}</span><br><span style="color:#777;font-size:11px;">${h.pictures} picture${h.pictures === 1 ? '' : 's'}</span>`
+      const use = document.createElement('button')
+      use.textContent = 'Use this'
+      use.style.cssText = 'padding:5px 11px;border:1px solid #1a1a2e;border-radius:6px;background:#fff;color:#1a1a2e;font-size:11.5px;cursor:pointer;font-family:inherit;font-weight:600;white-space:nowrap;'
+      use.onclick = () => showScan(h.path)
+      row.appendChild(txt); row.appendChild(use)
+      foundEl.appendChild(row)
+    })
+  }
+
+  async function showScan (folder) {
     foundEl.textContent = 'Reading the folder\u2026'
     let res = null
-    try { res = await window.api.invoke('scan-picture-tree') } catch {}
+    try { res = await window.api.invoke('scan-picture-tree', folder) } catch {}
     if (!res) { foundEl.textContent = ''; return }
     const pics = res.phases.reduce((n, p) =>
       n + p.riddles.reduce((m, r) => m + r.hints.length, 0), 0)
@@ -2291,6 +2317,8 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
     }
     foundEl.appendChild(add)
   }
+
+  document.getElementById('btn-rebuild-pick').onclick = () => showScan(null)
 
   btn.onclick = () => { show(true); foundEl.textContent = ''; loadList() }
   document.getElementById('btn-restore-close').onclick = () => show(false)

@@ -893,28 +893,46 @@ function foldersIn (dir) {
   } catch { return [] }
 }
 
-// Turn a folder of pictures back into phases and riddles. Pictures are picked
-// per riddle from a file dialog, so a GM's folders already follow the game:
-// a folder of folders is phases holding riddles, a folder of pictures is one
-// riddle. Names come from the folders, which is usually what they were.
-function scanPictureTree (root) {
-  const phases = []
-  const loose  = picturesIn(root)
-  if (loose.length) {
-    phases.push({ id: newId(), name: path.basename(root), room: 0,
-                  riddles: [{ id: newId(), name: path.basename(root), hints: loose }] })
-  }
-  foldersIn(root).forEach(sub => {
-    const riddles = []
-    const own = picturesIn(sub)
-    if (own.length) riddles.push({ id: newId(), name: path.basename(sub), hints: own })
-    foldersIn(sub).forEach(deep => {
-      const imgs = picturesIn(deep)
-      if (imgs.length) riddles.push({ id: newId(), name: path.basename(deep), hints: imgs })
+// Walk a whole tree for folders that hold pictures. The first version only
+// looked two levels down, so a GM pointing at Pictures when the pictures sat
+// in Pictures/ER Timer/Mafia/Phase 1/The safe was told there was nothing
+// there at all.
+function pictureFoldersUnder (root, maxDepth = 6, maxDirs = 9000) {
+  const found = []
+  let visited = 0
+  const skip = new Set(['node_modules', 'AppData', 'Windows', 'Program Files',
+                        'Program Files (x86)', '$Recycle.Bin', 'System Volume Information'])
+  const walk = (dir, depth) => {
+    if (depth > maxDepth || visited++ > maxDirs) return
+    const imgs = picturesIn(dir)
+    if (imgs.length) found.push({ dir, images: imgs })
+    foldersIn(dir).forEach(sub => {
+      if (!skip.has(path.basename(sub))) walk(sub, depth + 1)
     })
-    if (riddles.length) phases.push({ id: newId(), name: path.basename(sub), room: 0, riddles })
+  }
+  walk(root, 0)
+  return found
+}
+
+// Turn those folders back into phases and riddles. Pictures are picked per
+// riddle from a file dialog, so a GM's folders already follow the game: the
+// folder holding the pictures is the riddle, the one above it the phase.
+function scanPictureTree (root) {
+  const found = pictureFoldersUnder(root)
+  const groups = new Map()
+  found.forEach(({ dir, images }) => {
+    const parent = path.dirname(dir)
+    const atRoot = path.resolve(dir) === path.resolve(root)
+    // A folder sitting straight under the one chosen is a phase in its own
+    // right, not a riddle of some phase named after whatever that folder was.
+    const underRoot = path.resolve(parent) === path.resolve(root)
+    const key = (atRoot || underRoot) ? dir : parent
+    if (!groups.has(key)) groups.set(key, { name: path.basename(key), riddles: [] })
+    groups.get(key).riddles.push({ id: newId(), name: path.basename(dir), hints: images })
   })
-  return phases
+  return [...groups.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .map(([, g]) => ({ id: newId(), name: g.name, room: 0, riddles: g.riddles }))
 }
 
 function describeState (text) {
@@ -972,10 +990,13 @@ handleInvoke('restart-app', () => {
   return { ok: true }
 })
 
-handleInvoke('scan-picture-tree', async () => {
-  const res = await dialog.showOpenDialog(controlWin, { properties: ['openDirectory'] })
-  if (res.canceled || !res.filePaths.length) return null
-  const root = res.filePaths[0]
+handleInvoke('scan-picture-tree', async (e, folder) => {
+  let root = folder
+  if (!root) {
+    const res = await dialog.showOpenDialog(controlWin, { properties: ['openDirectory'] })
+    if (res.canceled || !res.filePaths.length) return null
+    root = res.filePaths[0]
+  }
   const phases = scanPictureTree(root)
   phases.forEach(ph => ph.riddles.forEach(r =>
     r.hints.forEach(h => remote.allowRoot(path.dirname(h)))))
@@ -983,6 +1004,39 @@ handleInvoke('scan-picture-tree', async () => {
 })
 
 // The digit styles are the app's own files and outlive any lost setup.
+// Looking for the pictures so nobody has to guess a path. Checks the places
+// pictures actually live and reports the folders that hold some.
+handleInvoke('find-picture-folders', () => {
+  const tryPaths = []
+  const add = p => { if (p && !tryPaths.includes(p)) tryPaths.push(p) }
+  ;['pictures', 'desktop', 'documents', 'downloads', 'home'].forEach(k => {
+    try { add(app.getPath(k)) } catch {}
+  })
+  try {
+    const home = app.getPath('home')
+    foldersIn(home).filter(d => /onedrive/i.test(path.basename(d)))
+      .forEach(od => foldersIn(od).forEach(add))
+  } catch {}
+
+  const hits = new Map()
+  tryPaths.forEach(root => {
+    if (!fs.existsSync(root)) return
+    // Shallow from home itself, deeper inside the picture places.
+    const depth = root === app.getPath('home') ? 2 : 4
+    pictureFoldersUnder(root, depth, 4000).forEach(({ dir, images }) => {
+      // Offer the folder above, so one choice covers all its riddles.
+      const parent = path.dirname(dir)
+      const offer = path.resolve(parent) === path.resolve(root) ? dir : parent
+      hits.set(offer, (hits.get(offer) || 0) + images.length)
+    })
+  })
+  return [...hits.entries()]
+    .filter(([p]) => !p.includes('state-backups'))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([p, n]) => ({ path: p, pictures: n }))
+})
+
 handleInvoke('scan-number-styles', () => {
   const dir = path.join(USER_DATA, 'number-styles')
   return foldersIn(dir)

@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld('api', {
       // Remote control: turn the phone server on or off and read its address
       'remote-start', 'remote-stop', 'remote-status', 'get-timer-state',
   'list-state-backups', 'restore-state-backup', 'restart-app',
-  'scan-picture-tree', 'scan-number-styles'
+  'scan-picture-tree', 'scan-number-styles', 'find-picture-folders'
     ]
     if (allowed.includes(channel)) return ipcRenderer.invoke(channel, ...args)
   },
