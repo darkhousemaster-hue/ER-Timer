@@ -2219,7 +2219,7 @@ window.api.on('peer-hint', ({ roomIndex, kind, text, src }) => {
     const d = new Date(iso)
     const today = new Date()
     const sameDay = d.toDateString() === today.toDateString()
-    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     return sameDay ? `today ${time}` : `${d.toLocaleDateString()} ${time}`
   }
   const describe = b => {
