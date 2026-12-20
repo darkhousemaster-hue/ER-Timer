@@ -431,3 +431,32 @@ details[open] > summary::before { content: '▼'; }
   contain: content;
 }
 /* === end perf block === */
+
+/* ── Settings groups ──────────────────────────────────────────────
+   The panel was one long list of equal-weight rows and kept growing.
+   These headers split it into what the players see, what is heard,
+   which screens are used, and what belongs to this computer.        */
+.ss-group {
+  display: flex; align-items: center;
+  margin: 14px 0 2px; padding-bottom: 4px;
+  border-bottom: 1px solid #e7e5e0;
+}
+.ss-group:first-child { margin-top: 4px; }
+.ss-group span {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: #5b6472;
+}
+
+/* Which room the look settings are editing, shown only with 2 rooms */
+.room-tab {
+  padding: 4px 12px; border: 1px solid #d8d6d1; background: #fff;
+  font-size: 11.5px; font-weight: 600; color: #5b6472;
+  cursor: pointer; font-family: inherit;
+  transition: background .18s, color .18s;
+}
+.room-tab:first-child  { border-radius: 6px 0 0 6px; }
+.room-tab:last-child   { border-radius: 0 6px 6px 0; border-left: 0; }
+.room-tab:hover        { background: #f0f0ec; }
+.room-tab.is-on        { background: #1a1a2e; border-color: #1a1a2e; color: #fff; }
+.room-tab:focus-visible { outline: 2px solid #0F6E56; outline-offset: 1px; }
+#room-style-tabs { display: inline-flex; }

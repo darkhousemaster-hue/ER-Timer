@@ -201,6 +201,16 @@ async function boot() {
     if (!state.roomNames) state.roomNames = ['Room 1', 'Room 2']
     if (!('managerPassword' in state)) state.managerPassword = ''
     if (!('rememberWindowPos' in state)) state.rememberWindowPos = true
+    // Per-room looks. An older setup has none, so both rooms begin as
+    // whatever was saved. A newer one is the record, and the panel always
+    // opens on Room 1 whichever room was being edited when it closed.
+    if (!Array.isArray(saved.roomStyles) || saved.roomStyles.length !== 2) {
+      state.roomStyles = [styleOf(state.settings), styleOf(state.settings)]
+    } else {
+      Object.assign(state.settings, state.roomStyles[0])
+    }
+    styleRoom = 0
+    if (typeof state.styleLinked !== 'boolean') state.styleLinked = true
     // One gallery for both rooms: merge the old per-room libraries into a
     // single list, each phase keeping the room it came from. The originals
     // are left in place untouched as a safety net.
@@ -263,18 +273,9 @@ async function boot() {
     window.api.send('timer-tick', { digits: state.digits })
     // Sync current time with main process timer engine
     window.api.send('timer-reset', { seconds: digitsToSeconds(state.digits) })
-    // Push full style including layout to timer windows
-    const s = state.settings
-    window.api.send('apply-style', {
-      imageMode:    s.imageMode,
-      numberFolder: s.imageMode ? resolveNumFolder(s.activeNumFolder) : null,
-      fontFamily:   s.imageMode ? null : s.fontFamily,
-      timerColor:   s.timerColor,
-      bgImage:      s.bgImage ? resolveAssetPath(s.bgImage) : null,
-      clearBg:      !s.bgImage,
-      layout:       s.timerLayout || null,
-      numberSize:   s.numberSize  || 1.0,
-    })
+    // Each room's window gets its own look, which is the same look twice
+    // unless the GM has split them.
+    pushRoomStyles()
     ;[0, 1].forEach(r => {
       if (state.rooms[r].currentTextHint)
         window.api.send('hint-text', { roomIndex: r, text: state.rooms[r].currentTextHint })
@@ -286,6 +287,9 @@ async function boot() {
 
 let saveTimer = null
 function scheduleSave() {
+  // Whatever is on screen belongs to the room being edited: put it back
+  // there before anything is written, or the other room's copy goes stale.
+  captureRoomStyle()
   // If a preset is active, sync current settings back into it automatically
   if (state.activePresetIndex !== null && state.presets[state.activePresetIndex]) {
     state.presets[state.activePresetIndex].settings = JSON.parse(JSON.stringify(state.settings))
@@ -507,6 +511,9 @@ function applyTwoRoomsMode(on) {
     const el = document.getElementById(id)
     if (el) el.style.display = on ? 'flex' : 'none'
   })
+  // With one room there is nothing to choose between, so the switch goes.
+  if (!on && styleRoom !== 0) switchStyleRoom(0)
+  renderRoomStyleRow()
   const wb = state.windowBounds || {}
   window.api.send('set-room-count', {
     count: on ? 2 : 1,
@@ -1351,7 +1358,7 @@ chkNumImages.onchange = e => {
   state.settings.imageMode = e.target.checked
   numImgOn.style.display  = e.target.checked ? 'flex' : 'none'
   numImgOff.style.display = e.target.checked ? 'none' : 'flex'
-  window.api.send('apply-style', {
+  sendStyle({
     imageMode:    e.target.checked,
     numberFolder: e.target.checked ? resolveNumFolder(state.settings.activeNumFolder) : null,
     fontFamily:   e.target.checked ? null : state.settings.fontFamily
@@ -1367,9 +1374,9 @@ selNumFolder.onchange = e => {
     chkNumImages.checked = false
     numImgOn.style.display  = 'none'
     numImgOff.style.display = 'flex'
-    window.api.send('apply-style', { imageMode: false, numberFolder: null })
+    sendStyle({ imageMode: false, numberFolder: null })
   } else {
-    window.api.send('apply-style', { numberFolder: resolveNumFolder(val) })
+    sendStyle({ numberFolder: resolveNumFolder(val) })
   }
   scheduleSave()
 }
@@ -1446,7 +1453,7 @@ document.getElementById('btn-del-num-folder').onclick = async () => {
   chkNumImages.checked = false
   numImgOn.style.display  = 'none'
   numImgOff.style.display = 'flex'
-  window.api.send('apply-style', { imageMode: false, numberFolder: null })
+  sendStyle({ imageMode: false, numberFolder: null })
   refreshNumFolderList()
   scheduleSave()
 }
@@ -1473,7 +1480,7 @@ async function validateNumberFolders() {
 }
 document.getElementById('sel-font').onchange = e => {
   state.settings.fontFamily = e.target.value
-  window.api.send('apply-style', { fontFamily: e.target.value })
+  sendStyle({ fontFamily: e.target.value })
   scheduleSave()
 }
 
@@ -1482,7 +1489,7 @@ function applyNumberSize(size) {
   state.settings.numberSize = Math.round(size * 10) / 10
   document.getElementById('lbl-numsize').textContent =
     state.settings.numberSize.toFixed(1) + '×'
-  window.api.send('apply-style', { numberSize: state.settings.numberSize })
+  sendStyle({ numberSize: state.settings.numberSize })
   scheduleSave()
 }
 document.getElementById('btn-numsize-up').onclick = () =>
@@ -1497,14 +1504,14 @@ document.getElementById('btn-bg-image').onclick = () => {
     const file = e.target.files[0]
     if (!file) return
     state.settings.bgImage = makeRelative(file.path)
-    window.api.send('apply-style', { bgImage: resolveAssetPath(state.settings.bgImage) })
+    sendStyle({ bgImage: resolveAssetPath(state.settings.bgImage) })
     scheduleSave()
   }
   inp.click()
 }
 document.getElementById('btn-bg-clear').onclick = () => {
   state.settings.bgImage = ''
-  window.api.send('apply-style', { clearBg: true })
+  sendStyle({ clearBg: true })
   scheduleSave()
 }
 const colorPicker = document.getElementById('sel-timer-color')
@@ -1513,7 +1520,7 @@ colorPicker.oninput = e => {
   const hex = e.target.value
   colorLabel.textContent = hex
   state.settings.timerColor = hex
-  window.api.send('apply-style', { timerColor: hex })
+  sendStyle({ timerColor: hex })
   scheduleSave()
 }
 
@@ -1996,15 +2003,85 @@ function applyAllSettings() {
     inpTO.disabled = s.hintTimeoutEnabled === false
   }
   refreshNumFolderList()
-  window.api.send('apply-style', buildStylePayload())
+  renderRoomStyleRow()
+  pushRoomStyles()
 }
 
 // ════════════════════════════════════════════════════════
 // STYLE SYNC — main asks us to re-push styles when win2 loads
 // ════════════════════════════════════════════════════════
 // Sync styles to all timer windows (called when a new window opens)
-function buildStylePayload() {
-  const s = state.settings
+// ════════════════════════════════════════════════════════
+// PER-ROOM LOOK
+// ════════════════════════════════════════════════════════
+// Each room's timer is already its own window, so giving them separate
+// looks is a matter of keeping two sets of these keys and sending each
+// window its own. state.settings always holds the room being edited, so
+// every control below goes on reading and writing it as it always did.
+const STYLE_KEYS = ['bgImage', 'imageMode', 'activeNumFolder', 'fontFamily',
+                    'timerColor', 'numberSize', 'timerLayout']
+let styleRoom = 0
+
+function styleOf (src) {
+  const out = {}
+  STYLE_KEYS.forEach(k => { out[k] = src[k] })
+  return out
+}
+function ensureRoomStyles () {
+  if (!Array.isArray(state.roomStyles) || state.roomStyles.length !== 2) {
+    // An older setup, or a fresh one: both rooms start from what is there.
+    state.roomStyles = [styleOf(state.settings), styleOf(state.settings)]
+  }
+  if (typeof state.styleLinked !== 'boolean') state.styleLinked = true
+}
+// Put what is on screen back into the room it belongs to.
+function captureRoomStyle () {
+  ensureRoomStyles()
+  const cur = styleOf(state.settings)
+  state.roomStyles[styleRoom] = cur
+  if (state.styleLinked) state.roomStyles[styleRoom === 0 ? 1 : 0] = { ...cur }
+}
+function styleSourceFor (roomIndex) {
+  ensureRoomStyles()
+  if (roomIndex === styleRoom) return state.settings
+  return { ...state.settings, ...state.roomStyles[roomIndex] }
+}
+// A change made while one room is selected goes to that room alone, unless
+// the two are linked, in which case every timer window gets it.
+function sendStyle (patch) {
+  if (state.styleLinked) { window.api.send('apply-style', patch); return }
+  window.api.send('push-styles-to-room', { roomIndex: styleRoom, data: patch })
+}
+function pushRoomStyles () {
+  captureRoomStyle()
+  ;[0, 1].forEach(r => window.api.send('push-styles-to-room',
+    { roomIndex: r, data: buildStylePayload(r) }))
+}
+function switchStyleRoom (n) {
+  if (n === styleRoom) return
+  captureRoomStyle()
+  styleRoom = n
+  Object.assign(state.settings, state.roomStyles[n])
+  applyAllSettings()
+  renderRoomStyleRow()
+  scheduleSave()
+}
+function renderRoomStyleRow () {
+  const row = document.getElementById('row-room-style')
+  if (!row) return
+  row.style.display = state.twoRooms ? '' : 'none'
+  const chk = document.getElementById('chk-link-rooms')
+  if (chk) chk.checked = state.styleLinked !== false
+  const tabs = document.getElementById('room-style-tabs')
+  if (tabs) tabs.style.display = state.styleLinked === false ? 'inline-flex' : 'none'
+  const r1 = document.getElementById('btn-style-r1')
+  const r2 = document.getElementById('btn-style-r2')
+  if (r1) r1.classList.toggle('is-on', styleRoom === 0)
+  if (r2) r2.classList.toggle('is-on', styleRoom === 1)
+}
+
+function buildStylePayload(roomIndex) {
+  const s = typeof roomIndex === 'number' ? styleSourceFor(roomIndex) : state.settings
   return {
     imageMode:    s.imageMode,
     numberFolder: s.imageMode ? resolveNumFolder(s.activeNumFolder) : null,
@@ -2024,9 +2101,11 @@ window.api.on('sync-styles-to-win2', () => {
   window.api.send('apply-style', buildStylePayload())
 })
 
-// New: per-room sync when a mirror window opens
-window.api.on('sync-styles-to-room', () => {
-  window.api.send('apply-style', buildStylePayload())
+// A room's window or mirror just opened: send that room its own look.
+window.api.on('sync-styles-to-room', data => {
+  const r = data && typeof data.roomIndex === 'number' ? data.roomIndex : null
+  if (r === null) { pushRoomStyles(); return }
+  window.api.send('push-styles-to-room', { roomIndex: r, data: buildStylePayload(r) })
 })
 
 // ════════════════════════════════════════════════════════
@@ -2377,3 +2456,31 @@ window.api.on('phases-added', list => {
   list.forEach(p => { if (!state.phases.some(x => x.id === p.id)) state.phases.push(p) })
   renderGallery()
 })
+
+// ════════════════════════════════════════════════════════
+// WHICH ROOM THE LOOK SETTINGS ARE EDITING
+// ════════════════════════════════════════════════════════
+;(function setupRoomStyleSwitch () {
+  const chk = document.getElementById('chk-link-rooms')
+  const r1  = document.getElementById('btn-style-r1')
+  const r2  = document.getElementById('btn-style-r2')
+  if (!chk || !r1 || !r2) return
+
+  chk.onchange = e => {
+    ensureRoomStyles()
+    captureRoomStyle()
+    state.styleLinked = e.target.checked
+    if (state.styleLinked) {
+      // Back to one look: whichever room is on screen wins, so the GM sees
+      // the change they are looking at spread to both rather than vanish.
+      const cur = styleOf(state.settings)
+      state.roomStyles = [{ ...cur }, { ...cur }]
+    }
+    renderRoomStyleRow()
+    pushRoomStyles()
+    scheduleSave()
+  }
+  r1.onclick = () => switchStyleRoom(0)
+  r2.onclick = () => switchStyleRoom(1)
+  renderRoomStyleRow()
+})()
