@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('api', {
       'push-styles-to-room', 'check-for-updates',
       'timer-start', 'timer-pause', 'timer-reset',
       'restore-control', 'stop-sound', 'audio-error',
-      'open-annotate', 'annotate-send', 'reset-window-position',
+      'open-annotate', 'annotate-send', 'annotate-manager', 'reset-window-position',
       'hint-timed-out'
     ]
     if (allowed.includes(channel)) ipcRenderer.send(channel, data)
@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('api', {
       'reveal-folder', 'read-image-folder', 'create-named-folder',
       'get-number-styles-dir', 'get-displays', 'get-user-data-path',
       'check-folder-exists', 'get-app-version', 'get-window-bounds',
-      'rename-folder', 'save-annotated-image',
+      'rename-folder', 'save-annotated-image', 'save-drawing',
       // Remote control: turn the phone server on or off and read its address
       'remote-start', 'remote-stop', 'remote-status', 'get-timer-state',
   'list-state-backups', 'restore-state-backup', 'restart-app',
@@ -37,7 +37,8 @@ contextBridge.exposeInMainWorld('api', {
       'save-layout', 'layout-mode-done', 'updater-status',
       'timer-tick-control', 'timer-gameover',
       'stop-sound', 'audio-error', 'displays-changed',
-      'annotate-init', 'annotate-result', 'hint-timed-out',
+      'annotate-init', 'annotate-manager', 'annotate-result', 'drawing-saved',
+      'hint-timed-out',
       // A hint sent from a phone, so every control surface shows the same
       'peer-hint', 'timer-state', 'state-frozen', 'phases-added'
     ]

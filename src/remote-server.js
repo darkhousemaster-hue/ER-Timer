@@ -92,9 +92,13 @@ function send(res, status, type, body, extraHeaders) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = ''
+    // Whole letters only: a path with an umlaut can be cut in two between
+    // one piece of the request and the next.
+    req.setEncoding('utf8')
     req.on('data', c => {
       data += c
-      if (data.length > 8 * 1024 * 1024) { reject(new Error('body too large')); req.destroy() }
+      // A drawing on a large PNG is well past 8 MB once it is base64.
+      if (data.length > 48 * 1024 * 1024) { reject(new Error('body too large')); req.destroy() }
     })
     req.on('end', () => {
       try { resolve(data ? JSON.parse(data) : {}) } catch (e) { reject(e) }

@@ -1,7 +1,7 @@
 // Annotation editor — draw on a picture hint before sending it to the players.
 // The stage mimics the player screen so the GM sees the final result.
 
-let init      = null       // { roomIndex, imageDataUrl, style }
+let init      = null       // { roomIndex, imagePath, imageDataUrl, riddleId, drawingId, manager, style }
 let shapes    = []         // committed shapes, redrawn on every change
 let current   = null       // shape being drawn right now
 let tool      = 'pen'
@@ -16,6 +16,23 @@ const base  = document.getElementById('base')
 const cv    = document.getElementById('paint')
 const ctx   = cv.getContext('2d')
 const btnSend = document.getElementById('btn-send')
+const btnSave = document.getElementById('btn-save')
+
+// While a picture is on its way nothing can be drawn: it would not be in it.
+function setReady(on) {
+  btnSend.disabled = btnSave.disabled = !on
+  document.body.classList.toggle('busy', !on)
+}
+function say(text, isError) {
+  const note = document.getElementById('hint-note')
+  note.textContent = text
+  note.classList.toggle('is-error', !!isError)
+}
+
+// Saving belongs to manager mode and follows it while the editor is open: it
+// can be switched on with a drawing half done, or run out after its hour.
+function setManager(on) { document.body.classList.toggle('manager-mode', !!on) }
+window.api.on('annotate-manager', setManager)
 
 // The drawing surface is deliberately not tied to the picture's own size.
 // Small pictures get a supersampled surface so arrows, circles and text stay
@@ -31,6 +48,8 @@ function scale() { return Math.max(cv.width, cv.height) / 1400 }
 // ── Init ──────────────────────────────────────────────
 window.api.on('annotate-init', data => {
   init = data
+  btnSave.hidden = !data.riddleId   // from outside the library: nowhere to put it
+  setManager(data.manager)
   const bg = data.style && data.style.bgImage
   if (bg) stage.style.backgroundImage = `url('file:///${bg.replace(/\\/g, '/')}')`
 
@@ -45,13 +64,13 @@ window.api.on('annotate-init', data => {
     cv.height = Math.round(h * f)
     fitFrame()
     redraw()
-    btnSend.disabled = false
+    setReady(true)
   }
   base.onerror = () => {
-    document.getElementById('hint-note').textContent = 'Could not load that picture.'
-    btnSend.disabled = true
+    say('Could not load that picture.', true)
+    setReady(false)
   }
-  btnSend.disabled = true
+  setReady(false)
   base.src = data.imageDataUrl
 })
 
@@ -508,37 +527,65 @@ document.getElementById('width-input').oninput = e => { uiWidth = parseInt(e.tar
 document.getElementById('btn-undo').onclick  = () => { shapes.pop(); selected = -1; redraw() }
 document.getElementById('btn-clear').onclick = () => { cancelText(); shapes = []; selected = -1; redraw() }
 
-// ── Send / cancel ─────────────────────────────────────
+// ── Send / save / cancel ──────────────────────────────
 document.getElementById('btn-cancel').onclick = () => window.close()
+
+// Picture and drawings in one image.
+function flatten(asPng) {
+  commitText()          // don't lose text still being typed
+  selected = -1         // the marquee must not end up in the picture
+  redraw()
+  const out = document.createElement('canvas')
+  out.width  = cv.width
+  out.height = cv.height
+  const o = out.getContext('2d')
+  o.imageSmoothingEnabled = true
+  o.imageSmoothingQuality = 'high'
+  o.drawImage(base, 0, 0, out.width, out.height)
+  o.drawImage(cv, 0, 0)
+  return asPng ? out.toDataURL('image/png') : out.toDataURL('image/jpeg', 0.92)
+}
 
 btnSend.onclick = async () => {
   if (!init) return
-  commitText()          // don't lose text still being typed
-  selected = -1         // the marquee must not end up in the sent picture
-  redraw()
-  btnSend.disabled = true
+  setReady(false)
+  say('Sending…')
   try {
-    // Flatten picture + drawings into one PNG
-    const out = document.createElement('canvas')
-    out.width  = cv.width
-    out.height = cv.height
-    const o = out.getContext('2d')
-    o.imageSmoothingEnabled = true
-    o.imageSmoothingQuality = 'high'
-    o.drawImage(base, 0, 0, out.width, out.height)
-    o.drawImage(cv, 0, 0)
-    const filePath = await window.api.invoke('save-annotated-image', out.toDataURL('image/png'))
+    const filePath = await window.api.invoke('save-annotated-image', flatten(true))
     if (!filePath) throw new Error('save failed')
     window.api.send('annotate-send', { roomIndex: init.roomIndex, filePath })
     window.close()
   } catch {
-    btnSend.disabled = false
-    document.getElementById('hint-note').textContent = 'Could not send that picture — please try again.'
+    setReady(true)
+    say('Could not send that picture, please try again.', true)
   }
+}
+
+// Manager mode: keep the drawing as a picture hint of its own, right after the
+// one it was drawn on. That one stays as it is, and the players see nothing.
+btnSave.onclick = async () => {
+  if (!init || !init.riddleId) return
+  setReady(false)
+  say('Saving…')
+  let why = 'something went wrong, please try again'
+  try {
+    // A JPG stays one, going by its first bytes and not by its name. Anything
+    // else can be see-through, and would come out black there.
+    const isJpg = /^data:[^,]*,\/9j\//.test(init.imageDataUrl)
+    const res = await window.api.invoke('save-drawing', {
+      riddleId: init.riddleId, imagePath: init.imagePath, drawingId: init.drawingId,
+      dataUrl: flatten(!isJpg)
+    })
+    if (res && res.ok) return window.close()
+    if (res && res.error) why = res.error
+  } catch (err) { console.error(err) }
+  setReady(true)
+  say(`Could not save: ${why}. The drawing is still here.`, true)
 }
 
 // ── Shortcuts ─────────────────────────────────────────
 document.addEventListener('keydown', e => {
+  if (btnSend.disabled && e.key !== 'Escape') return   // busy, see setReady
   if (e.ctrlKey && e.key.toLowerCase() === 'z') {
     e.preventDefault(); shapes.pop(); selected = -1; redraw(); return
   }

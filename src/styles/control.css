@@ -240,6 +240,10 @@ section { padding: 14px 16px; border-bottom: 1px solid #ddd; flex-shrink: 0; }
 /* ── Manager mode ──────────────────────────────────────── */
 .manager-only { display: none !important; }
 .manager-mode .manager-only { display: inline-block !important; }
+/* The pictures get whatever height the rest leaves over, which in a low window
+   is nothing at all. A manager works on them: keep a full row, and let the
+   page scroll instead. */
+.manager-mode #gallery { min-height: 320px; }
 
 /* ── Settings ──────────────────────────────────────────── */
 #settings-section { flex-shrink: 0; }

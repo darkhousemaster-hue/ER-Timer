@@ -486,7 +486,8 @@ function imageToDataUrl(filePath) {
   return `data:${mime};base64,` + fs.readFileSync(filePath).toString('base64')
 }
 
-function openAnnotateWindow({ roomIndex, imagePath, style }) {
+function openAnnotateWindow(data) {
+  const { roomIndex, imagePath } = data
   let imageDataUrl
   try { imageDataUrl = imageToDataUrl(imagePath) } catch { imageDataUrl = null }
   if (!imageDataUrl) {
@@ -527,7 +528,7 @@ function openAnnotateWindow({ roomIndex, imagePath, style }) {
   annotateWin.setAlwaysOnTop(true, 'screen-saver')
   annotateWin.loadFile(path.join(__dirname, 'windows', 'annotate.html'))
   annotateWin.webContents.on('did-finish-load', () => {
-    annotateWin.webContents.send('annotate-init', { roomIndex, imageDataUrl, style })
+    annotateWin.webContents.send('annotate-init', { ...data, imageDataUrl })
     annotateWin.moveTop()
   })
   annotateWin.on('closed', () => { annotateWin = null })
@@ -537,9 +538,15 @@ ipcMain.on('open-annotate', (e, data) => openAnnotateWindow(data))
 
 // A phone cannot be handed a second window, so it asks for what that window
 // would have been given and draws in an overlay instead.
-handleInvoke('annotate-payload', (e, { roomIndex, imagePath, style }) => {
-  try { return { roomIndex, imageDataUrl: imageToDataUrl(imagePath), style } }
+handleInvoke('annotate-payload', (e, data) => {
+  try { return { ...data, imageDataUrl: imageToDataUrl(data.imagePath) } }
   catch { return null }
+})
+
+// Manager mode went on or off while a drawing is open. Its Save button follows.
+ipcMain.on('annotate-manager', (e, on) => {
+  if (annotateWin && !annotateWin.isDestroyed())
+    annotateWin.webContents.send('annotate-manager', !!on)
 })
 
 // Editor finished — hand the flattened picture to the control window, which
@@ -559,6 +566,63 @@ handleInvoke('save-annotated-image', (e, dataUrl) => {
        .forEach(f => { try { fs.unlinkSync(path.join(dir, f)) } catch {} })
     return file
   } catch { return null }
+})
+
+// Create a file that must not be there yet, whole or not at all.
+function writeNewFile(file, bytes) {
+  const fd = fs.openSync(file, 'wx')
+  try { fs.writeFileSync(fd, bytes) }
+  catch (err) { fs.closeSync(fd); fs.unlinkSync(file); throw err }
+  fs.closeSync(fd)
+}
+
+const WHY_NOT_SAVED = {
+  ENOENT: 'the folder of that picture is gone',
+  EACCES: 'that folder cannot be written to',
+  EPERM:  'that folder cannot be written to',
+  EROFS:  'that folder cannot be written to',
+  ENOSPC: 'the disk is full'
+}
+
+// Manager mode: keep a drawing as a picture of its own, beside the one it was
+// drawn on. It goes into the folder that one lies in, so the library stays
+// whole when it is moved or rebuilt from its folders. (The folder above is no
+// place for it: that one only keeps the newest 60.)
+//
+// A phone can ask for this too, so it only ever adds: it never writes over a
+// file, and only goes beside a picture the library already holds.
+handleInvoke('save-drawing', (e, req) => {
+  const { riddleId, imagePath, dataUrl, drawingId } = req || {}
+  const st = loadState()
+  const riddle = ((st && st.phases) || [])
+    .flatMap(p => p.riddles || []).find(r => r.id === riddleId)
+  if (!riddle || !(riddle.hints || []).includes(imagePath))
+    return { ok: false, error: 'that picture is not in the library any more' }
+
+  const url   = String(dataUrl || '')
+  const bytes = Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
+  const isPng = bytes.subarray(0, 4).toString('hex') === '89504e47'
+  const isJpg = bytes.subarray(0, 3).toString('hex') === 'ffd8ff'
+  if (!isPng && !isJpg) return { ok: false, error: 'there is no picture to save' }
+
+  const dir  = path.dirname(imagePath)
+  const stem = path.parse(imagePath).name
+  for (let n = 2; ; n++) {
+    const file = path.join(dir, `${stem} ${n}${isPng ? '.png' : '.jpg'}`)
+    try { writeNewFile(file, bytes) }
+    catch (err) {
+      if (err.code === 'EEXIST') continue
+      require('electron-log').warn('[draw] could not save beside the original', err)
+      return { ok: false, error: WHY_NOT_SAVED[err.code] || `an error (${err.code || err.message})` }
+    }
+    // Into the library here and now. The control windows hold copies of their
+    // own and are told, but may be closed before they get to write it down.
+    riddle.hints.splice(riddle.hints.indexOf(imagePath) + 1, 0, file)
+    saveState(st)
+    remote.allowRoot(dir)
+    controlSend('drawing-saved', { riddleId, original: imagePath, file, drawingId })
+    return { ok: true, file }
+  }
 })
 
 function restoreFromMinimizeButton() {
@@ -925,7 +989,11 @@ function picturesIn (dir) {
     return fs.readdirSync(dir, { withFileTypes: true })
       .filter(d => d.isFile() && IMG_EXT.includes(path.extname(d.name).toLowerCase()))
       .map(d => path.join(dir, d.name))
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      // Without the ending. A drawing made on "clue.png" is "clue 2.png", and
+      // as a whole name that one sorts in front of its original.
+      .sort((a, b) =>
+        path.parse(a).name.localeCompare(path.parse(b).name, undefined, { numeric: true }) ||
+        a.localeCompare(b))
   } catch { return [] }
 }
 function foldersIn (dir) {

@@ -41,6 +41,13 @@
       // The draw editor is a window on the desktop. Here it has to stay
       // inside this page, so this one channel never reaches the server.
       if (channel === 'open-annotate') return openEditor(data)
+      // Manager mode on this phone is about the editor on this phone, and not
+      // about one that happens to be open on the timer computer.
+      if (channel === 'annotate-manager') {
+        document.querySelectorAll('.ert-editor-overlay iframe').forEach(f =>
+          f.contentWindow.postMessage({ ertManager: !!data }, location.origin))
+        return
+      }
       // The draw editor sends its finished picture and closes itself in the
       // same breath. Here it is a frame inside this page, and closing it
       // destroys the request along with it, so the drawing never arrived.
@@ -163,6 +170,7 @@
   window.addEventListener('message', ev => {
     if (ev.origin !== location.origin || !ev.data) return
     if (ev.data.ertAnnotateInit && IN_FRAME) dispatch('annotate-init', ev.data.ertAnnotateInit)
+    if (ev.data.ertManager !== undefined && IN_FRAME) dispatch('annotate-manager', ev.data.ertManager)
     // Something the editor wanted sent before it closed. Send it from here,
     // where the request will live long enough to arrive.
     if (ev.data.ertRelay && !IN_FRAME) {
@@ -257,7 +265,7 @@
       const p = thumb.dataset.path || window.ertToLocalPath(thumb.dataset.src || '')
       if (!p) return
       if (typeof window.openDrawEditorFor === 'function') {
-        window.openDrawEditorFor(p, true)
+        window.openDrawEditorFor(p, true, thumb.dataset.riddle)
       } else {
         // Older page, no direct way in: fall back to the drag event.
         try {

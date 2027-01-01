@@ -96,14 +96,33 @@ body {
   border-top: 1px solid #2e2e3d; flex-shrink: 0;
 }
 #hint-note { font-size: 11.5px; color: #8f8fa3; }
+#hint-note.is-error { color: #ffb4ab; font-size: 13px; font-weight: 600; }
 .bb-actions { display: flex; gap: 8px; }
-#btn-cancel, #btn-send {
+.bb-actions button { white-space: nowrap; }
+#btn-cancel, #btn-save, #btn-send {
   padding: 9px 18px; border-radius: 8px; cursor: pointer;
   font-size: 13px; font-weight: 600; font-family: inherit;
 }
-#btn-cancel { background: #2a2a3a; color: #e8e8f0; border: 1px solid #3a3a50; }
-#btn-cancel:hover { background: #34344a; }
+#btn-cancel, #btn-save { background: #2a2a3a; color: #e8e8f0; border: 1px solid #3a3a50; }
+#btn-cancel:hover, #btn-save:hover { background: #34344a; }
+#btn-save { border-color: #2fa383; }
+/* Manager mode only, and only for a picture that came out of a riddle. */
+body:not(.manager-mode) #btn-save, #btn-save[hidden] { display: none; }
 #btn-send { background: #0F6E56; color: #fff; border: none; }
 #btn-send:hover { background: #0d8065; }
 #btn-send:active { transform: scale(0.98); }
-#btn-send:disabled { background: #3a3a50; color: #7d7d90; cursor: default; }
+#btn-send:disabled, #btn-save:disabled {
+  background: #3a3a50; border-color: #3a3a50; color: #7d7d90; cursor: default;
+}
+
+/* The picture is on its way: see setReady. */
+body.busy #toolbar, body.busy #stage { pointer-events: none; }
+
+/* ── On a phone ──────────────────────────────────────── */
+@media (max-width: 560px) {
+  /* The tools ran off the right edge, and the page cannot scroll. */
+  .tb-group { flex-wrap: wrap; }
+  .tb-sep { display: none; }
+  #bottombar { flex-direction: column; align-items: stretch; gap: 9px; }
+  .bb-actions button { flex: 1 1 auto; padding: 12px 8px; }
+}

@@ -575,7 +575,13 @@ function applyManagerMode(rerender = true) {
     if (lbl) lbl.style.display = on ? 'none' : ''
     if (inp) inp.style.display = on ? 'block' : 'none'
   })
-  if (rerender) renderGallery()
+  window.api.send('annotate-manager', on)   // a draw editor that is open
+  if (rerender) {
+    renderGallery()
+    // The pictures take more room now, and the button that was just pressed
+    // sits below them.
+    if (on) document.getElementById('settings-section').scrollIntoView({ block: 'nearest' })
+  }
 }
 
 // Show password modal — returns entered value or null
@@ -903,11 +909,20 @@ function roomLabel(r) {
   return ((state.roomNames && state.roomNames[r]) || ('Room ' + (r + 1))).toUpperCase()
 }
 
-// Find the phase a library picture belongs to, so a dragged thumbnail
-// still knows which room it should end up on.
-function phaseForImagePath(imgPath) {
-  return state.phases.find(ph =>
-    ph.riddles.some(r => (r.hints || []).includes(imgPath)))
+// Find the phase and riddle a library picture belongs to, so a dragged
+// thumbnail still knows which room it should end up on. Two rooms playing the
+// same game have the same picture twice, so the thumbnail says which riddle it
+// was in. Without that, the first one it is in.
+function homeOfPicture(imgPath, riddleId) {
+  let first = null
+  for (const phase of state.phases) {
+    for (const riddle of phase.riddles) {
+      if (!(riddle.hints || []).includes(imgPath)) continue
+      if (riddle.id === riddleId) return { phase, riddle }
+      if (!first) first = { phase, riddle }
+    }
+  }
+  return first
 }
 
 async function addPhase() {
@@ -1212,6 +1227,7 @@ function buildRiddleEl(riddle, phase) {
     // The path exactly as stored. A path rebuilt from the src would differ
     // by slash direction on Windows and match no phase in the gallery.
     img.dataset.path = imgPath
+    img.dataset.riddle = riddle.id
     // The phase decides the room, so a picture always goes to the same screen
     if (state.rooms[phaseRoom(phase)].currentImageHint === src) img.classList.add('selected')
 
@@ -1256,6 +1272,7 @@ function buildRiddleEl(riddle, phase) {
       // Always carry the file path so the picture can be dropped on the
       // "draw" box. Reordering stays manager-only (dragSrc drives it).
       e.dataTransfer.setData('text/er-timer-image', imgPath)
+      e.dataTransfer.setData('text/er-timer-riddle', riddle.id)
       e.dataTransfer.effectAllowed = 'copyMove'
       if (!state.managerMode) return
       dragSrc = idx
@@ -1793,7 +1810,8 @@ function setupAnnotateDrops() {
       let imagePath = fromLibrary
       if (!imagePath && e.dataTransfer.files.length)
         imagePath = e.dataTransfer.files[0].path
-      openDrawEditorFor(imagePath, !!fromLibrary)
+      openDrawEditorFor(imagePath, !!fromLibrary,
+        e.dataTransfer.getData('text/er-timer-riddle'))
     })
   })
 }
@@ -1801,15 +1819,17 @@ function setupAnnotateDrops() {
 // Open the draw editor for a picture, however it arrived: dragged with a
 // mouse here, or dragged with a finger on a phone, where there are no drag
 // events to listen for and the gesture calls this straight out.
-async function openDrawEditorFor(imagePath, fromLibrary) {
+let myDrawing = ''   // the drawing this window opened last
+async function openDrawEditorFor(imagePath, fromLibrary, riddleId) {
   if (!imagePath) return
   if (!IMG_EXT.some(x => imagePath.toLowerCase().endsWith(x))) return
 
   // A picture from the library goes to the room its phase belongs to.
   // A file from outside has no phase, so with two rooms open we ask.
   let roomIndex = 0
+  const home = fromLibrary ? homeOfPicture(imagePath, riddleId) : null
   if (fromLibrary) {
-    roomIndex = phaseRoom(phaseForImagePath(imagePath))
+    roomIndex = phaseRoom(home && home.phase)
   } else if (state.twoRooms) {
     const first = await showChoice(
       'Which room is this picture for?',
@@ -1817,9 +1837,13 @@ async function openDrawEditorFor(imagePath, fromLibrary) {
       roomLabel(0), roomLabel(1))
     roomIndex = first ? 0 : 1
   }
+  myDrawing = `${Date.now()}-${Math.random()}`
   window.api.send('open-annotate', {
     roomIndex, imagePath,
-    style: { bgImage: resolveAssetPath(state.settings.bgImage) || '' }
+    drawingId: myDrawing,
+    riddleId: home ? home.riddle.id : '',     // where a saved drawing goes
+    manager:  state.managerMode,
+    style: { bgImage: resolveAssetPath(styleSourceFor(roomIndex).bgImage) || '' }
   })
 }
 window.openDrawEditorFor = openDrawEditorFor
@@ -1835,6 +1859,27 @@ window.api.on('annotate-result', ({ roomIndex, filePath }) => {
     playSound(state.settings.hintSound, roomIndex)
   updateClearButton(roomIndex)
   scheduleSave()
+})
+
+// A drawing was saved into the library, from here or from a phone. Every open
+// control window takes it, or this one's next save would drop it again.
+window.api.on('drawing-saved', ({ riddleId, original, file, drawingId }) => {
+  const riddle = state.phases.flatMap(p => p.riddles).find(r => r.id === riddleId)
+  if (!riddle) return
+  if (!riddle.hints.includes(file)) {
+    const at = riddle.hints.indexOf(original)
+    riddle.hints.splice(at < 0 ? riddle.hints.length : at + 1, 0, file)
+  }
+  renderGallery()
+  scheduleSave()
+  showNote(`Saved in "${riddle.name}", right after the original`)
+  // Show it to whoever made it. Anybody else may be about to click a picture,
+  // and theirs must not move.
+  if (drawingId === myDrawing) {
+    const made = [...document.querySelectorAll('.hint-thumb')]
+      .find(t => t.dataset.riddle === riddleId && t.dataset.path === file)
+    if (made) made.scrollIntoView({ block: 'nearest' })
+  }
 })
 
 // A room's stored selections, normalised to {deviceId,label} objects.
@@ -2169,19 +2214,20 @@ document.getElementById('btn-check-update').onclick = () => {
   if (bar) { bar.textContent = '🔄 Checking for updates...'; bar.style.display = 'block' }
 }
 
-// Show update status in the bottom bar
-let updaterHideTimer = null
+// The bottom bar. The updater and the notes below share it, and its timer with
+// it: neither may take the other's line away early.
+let barHideTimer = null
 window.api.on('updater-status', msg => {
   const bar = document.getElementById('update-status')
   if (!bar) return
-  clearTimeout(updaterHideTimer)
+  clearTimeout(barHideTimer)
   if (msg) {
     bar.textContent = '🔄 ' + msg
     bar.style.display = 'block'
     // Auto-hide non-critical messages after 3 seconds
     const autoHide = ['Checking for updates...', 'Up to date', 'Update check failed']
     if (autoHide.some(s => msg.includes(s))) {
-      updaterHideTimer = setTimeout(() => { bar.style.display = 'none' }, 3000)
+      barHideTimer = setTimeout(() => { bar.style.display = 'none' }, 3000)
     }
   } else {
     bar.style.display = 'none'
@@ -2191,15 +2237,18 @@ window.api.on('updater-status', msg => {
 // A timer window failed to route a sound to its selected device.
 // Policy: stay silent on that device and warn the GM — never fall back
 // to an output the GM did not select.
-let audioErrHideTimer = null
-window.api.on('audio-error', d => {
+window.api.on('audio-error', d => showNote(
+  `⚠ Sound could not play on "${d.label}" (Room ${d.roomIndex + 1}): device not connected`))
+
+// A line in the bottom bar for a few seconds.
+function showNote(text) {
   const bar = document.getElementById('update-status')
   if (!bar) return
-  bar.textContent = `⚠ Sound could not play on "${d.label}" (Room ${d.roomIndex + 1}) — device not connected`
+  clearTimeout(barHideTimer)
+  bar.textContent = text
   bar.style.display = 'block'
-  clearTimeout(audioErrHideTimer)
-  audioErrHideTimer = setTimeout(() => { bar.style.display = 'none' }, 6000)
-})
+  barHideTimer = setTimeout(() => { bar.style.display = 'none' }, 6000)
+}
 
 boot()
 
