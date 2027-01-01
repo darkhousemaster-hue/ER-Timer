@@ -806,8 +806,7 @@ function sendTextHint(roomIndex) {
   hintHistoryPos[roomIndex] = -1
   state.rooms[roomIndex].currentTextHint = text
   window.api.send('hint-text', { roomIndex, text })
-  if (state.rooms[roomIndex].hintSoundOn !== false)
-    playSound(state.settings.hintSound, roomIndex)
+  if (state.rooms[roomIndex].hintSoundOn !== false) playHintSound(roomIndex)
   updateClearButton(roomIndex)
   scheduleSave()
 }
@@ -832,10 +831,7 @@ document.querySelectorAll('.chk-hint-sound-on').forEach(chk => {
   }
 })
 document.querySelectorAll('.btn-test-hint-sound').forEach(btn => {
-  btn.onclick = () => {
-    if (state.settings.hintSound)
-      playSound(state.settings.hintSound, parseInt(btn.dataset.room))
-  }
+  btn.onclick = () => playHintSound(parseInt(btn.dataset.room))
 })
 
 // ════════════════════════════════════════════════════════
@@ -1239,8 +1235,7 @@ function buildRiddleEl(riddle, phase) {
       img.classList.add('selected')
       state.rooms[roomIndex].currentImageHint = src
       window.api.send('hint-image', { roomIndex, src })
-      if (state.rooms[roomIndex].hintSoundOn !== false)
-        playSound(state.settings.hintSound, roomIndex)
+      if (state.rooms[roomIndex].hintSoundOn !== false) playHintSound(roomIndex)
       updateClearButton(roomIndex)
       scheduleSave()
     })
@@ -1903,6 +1898,13 @@ function playSound(filePath, roomIndex = -1, tag = 'hint') {
   })
 }
 
+// The sound of a hint given in this window. A phone may not know of any: its
+// page has the settings from when it was loaded. The timer computer does.
+function playHintSound(roomIndex) {
+  if (window.ERT_REMOTE) window.api.send('play-sound', { roomIndex, tag: 'hint' })
+  else playSound(state.settings.hintSound, roomIndex)
+}
+
 // ════════════════════════════════════════════════════════
 // PRESETS
 // ════════════════════════════════════════════════════════
@@ -2234,11 +2236,13 @@ window.api.on('updater-status', msg => {
   }
 })
 
-// A timer window failed to route a sound to its selected device.
+// A timer window could not play a sound: neither its file nor the copy kept of
+// it, or its selected device is off.
 // Policy: stay silent on that device and warn the GM — never fall back
 // to an output the GM did not select.
-window.api.on('audio-error', d => showNote(
-  `⚠ Sound could not play on "${d.label}" (Room ${d.roomIndex + 1}): device not connected`))
+window.api.on('audio-error', d => showNote(d.file
+  ? `⚠ The sound "${d.file}" did not play: the file is missing or not readable`
+  : `⚠ Sound could not play on "${d.label}" (Room ${d.roomIndex + 1}): device not connected`))
 
 // A line in the bottom bar for a few seconds.
 function showNote(text) {

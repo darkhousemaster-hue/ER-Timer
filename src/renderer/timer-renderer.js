@@ -546,10 +546,57 @@ function trackAudio(a, tag) {
   })
 }
 
+// A # would cut a file name short, and a %41 in it would be read as an A.
+const soundUrl = file => 'file:///' + file.replace(/\\/g, '/')
+  .replace(/%/g, '%25').replace(/#/g, '%23').replace(/\?/g, '%3F')
+
+// Files that did not answer at all. Their copy goes first for a minute, or a
+// countdown would wait for the drive again with every tick.
+const noAnswer = new Map()
+
+// The file itself, and the copy the app keeps of it for when it does not play
+// (moved, deleted, on a drive that is off).
+function soundFiles(data) {
+  if (!data.kept) return [data.filePath]
+  const lately = Date.now() - (noAnswer.get(data.filePath) || 0) < 60000
+  return lately ? [data.kept, data.filePath] : [data.filePath, data.kept]
+}
+
+// Start a sound on one output. If neither of its files plays, the game master
+// gets to know.
+function startAudio(a, tag, data, [file, other]) {
+  trackAudio(a, tag)
+  const stopped = () => !activeAudio[tag].includes(a)
+  const src = a.src, started = [a.play()]
+  // Once the file has answered, whatever is slow is the speaker, and that one
+  // just needs its time.
+  if (other) started.push(new Promise((_, no) => setTimeout(() => {
+    if (a.readyState || a.src !== src) return
+    noAnswer.set(file, Date.now())
+    no()
+  }, 600)))
+  Promise.race(started)
+    .then(() => file, err => {
+      if (stopped() || !other) throw err
+      a.src = soundUrl(other)
+      return a.play().then(() => other)
+    })
+    .then(played => {
+      if (played === data.filePath) window.api.send('sound-played', played)
+    })
+    .catch(() => {
+      if (stopped()) return
+      activeAudio[tag] = activeAudio[tag].filter(x => x !== a)
+      window.api.send('audio-error', {
+        roomIndex: myRoomIndex, tag, file: data.filePath.split(/[\\/]/).pop()
+      })
+    })
+}
+
 window.api.on('play-sound', async data => {
   // Mirrors render video only — the primary room window owns the audio.
   if (isMirror || !data.filePath) return
-  const url = 'file:///' + data.filePath.replace(/\\/g, '/')
+  const files = soundFiles(data), url = soundUrl(files[0])
   const tag = data.tag || 'hint'
   // New format: deviceIds = [{deviceId,label}, ...]; legacy: single deviceId string
   const sels = Array.isArray(data.deviceIds) && data.deviceIds.length
@@ -558,9 +605,7 @@ window.api.on('play-sound', async data => {
 
   if (!sels.length) {
     // No device selected for this room — play on the Windows default
-    const a = new Audio(url)
-    a.play().catch(() => {})
-    trackAudio(a, tag)
+    startAudio(new Audio(url), tag, data, files)
     return
   }
   // One Audio element per selected device: all selected outputs play simultaneously
@@ -568,8 +613,7 @@ window.api.on('play-sound', async data => {
     const a = new Audio(url)
     try {
       if (sel.deviceId && a.setSinkId) await a.setSinkId(sel.deviceId)
-      a.play().catch(() => {})
-      trackAudio(a, tag)
+      startAudio(a, tag, data, files)
     } catch {
       // Selected device unavailable: stay silent on it and warn the GM —
       // never fall back to a device the GM did not select.

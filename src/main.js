@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, screen, dialog, shell, session } = require(
 const { autoUpdater } = require('electron-updater')
 const path = require('path')
 const fs   = require('fs')
+const crypto = require('crypto')
 
 let controlWin       = null
 let minimizeBtnWin   = null
@@ -113,6 +114,63 @@ function saveState(state) {
     }
   } catch { /* a backup going wrong must never stop the save itself */ }
   fs.writeFileSync(DATA_PATH, next)
+}
+
+// ── Sounds ────────────────────────────────────────────────────────────────
+// A sound is only remembered by where its file lies. Once that was moved,
+// renamed or deleted, or the USB stick was out, the players heard nothing and
+// nobody was told. So every sound of the setup is kept here as well. The file
+// itself is still the one that plays, this is for when it does not.
+const SOUND_DIR  = path.join(USER_DATA, 'sounds')
+const SOUND_KEYS = { hint: 'hintSound', countdown: 'countdownSound', gameover: 'gameoverSound' }
+// The same as resolveAssetPath in the control window.
+const soundPath = p => path.resolve(
+  p.startsWith('::userData::') ? USER_DATA + p.slice('::userData::'.length) : p)
+const keptSound = file => path.join(SOUND_DIR,
+  crypto.createHash('sha1').update(soundPath(file)).digest('hex') + path.extname(file))
+
+const soundsSeen = new Set(), soundsBusy = new Set()
+let keeping = Promise.resolve()
+// Take a copy. There only is a new one once the file has played, so that one
+// that was damaged since does not take its place. In the background and one
+// after the other: a drive that is slow to answer must not hold up the clock.
+function keepSound(file, played) {
+  if (soundsBusy.has(file)) return
+  soundsBusy.add(file)
+  keeping = keeping.then(async () => {
+    const to   = keptSound(file), part = `${to}.${process.pid}.part`
+    const kept = await fs.promises.stat(to).catch(() => null)
+    if (kept && !played) return
+    const now  = await fs.promises.stat(file)
+    if (kept && kept.size === now.size && kept.mtimeMs >= now.mtimeMs) return
+    await fs.promises.mkdir(SOUND_DIR, { recursive: true })
+    await fs.promises.copyFile(file, part)
+    await fs.promises.chmod(part, 0o644)       // read only, it could never be replaced
+    await fs.promises.rename(part, to)
+  }).catch(() => {})            // not there right now: the one kept earlier stays
+    .then(() => soundsBusy.delete(file))
+}
+// Every sound of a setup and its presets, as soon as it is in there.
+function keepSounds(st) {
+  for (const o of [st, ...((st && st.presets) || [])]) {
+    for (const k of Object.values(SOUND_KEYS)) {
+      const file = o && o.settings && o.settings[k] && soundPath(o.settings[k])
+      if (!file || soundsSeen.has(file)) continue
+      soundsSeen.add(file)
+      keepSound(file)
+    }
+  }
+}
+
+// What a sound is set to right now, and the speakers of that room.
+function soundNow(tag, roomIndex) {
+  const s = (loadState() || {}).settings || {}, file = s[SOUND_KEYS[tag]]
+  return {
+    filePath:  file ? soundPath(file) : '',
+    deviceIds: ((s.audioDeviceIds || [])[roomIndex] || [])
+      .map(d => typeof d === 'string' ? { deviceId: d, label: '' } : d)
+      .filter(d => d && d.deviceId)
+  }
 }
 
 // Send to a specific room's main window + all its mirrors
@@ -723,7 +781,18 @@ ipcMain.on('hint-text',  (e, data) => {
   sendToRoom(data.roomIndex, 'hint-text',  data)
   controlSend('peer-hint', { roomIndex: data.roomIndex, kind: 'text', text: data.text })
 })
-ipcMain.on('play-sound', (e, data) => sendToRoom(data.roomIndex, 'play-sound', data))
+ipcMain.on('play-sound', (e, data) => {
+  // A phone only knows the sounds and speakers from when its page was loaded,
+  // so whatever it plays is looked up here.
+  if (e.remote) data = { ...data, ...soundNow(data.tag, data.roomIndex) }
+  if (!data.filePath) return
+  const kept = keptSound(data.filePath)
+  sendToRoom(data.roomIndex, 'play-sound', { ...data, kept: fs.existsSync(kept) ? kept : '' })
+})
+// The file itself played, so this is the version to keep.
+ipcMain.on('sound-played', (e, file) => {
+  if (!e.remote && soundsSeen.has(soundPath(file))) keepSound(soundPath(file), true)
+})
 ipcMain.on('stop-sound', (e, data) => sendToRoom(data.roomIndex, 'stop-sound', data))
 // Timer window failed to route a sound to its selected device — warn the GM
 ipcMain.on('audio-error', (e, data) => controlSend('audio-error', data))
@@ -875,8 +944,8 @@ ipcMain.on('reset-window-position', () => {
   assertControlOnTop()
 })
 
-handleInvoke('state-load',            ()      => loadState())
-handleInvoke('state-save',            (e, s)  => { saveState(s); return true })
+handleInvoke('state-load', () => { const st = loadState(); keepSounds(st); return st })
+handleInvoke('state-save', (e, s) => { saveState(s); keepSounds(s); return true })
 handleInvoke('get-user-data-path',    ()      => app.getPath('userData'))
 handleInvoke('get-app-version',       ()      => app.getVersion())
 
@@ -887,7 +956,7 @@ const remoteLog = require('electron-log')
 const REMOTE_REFUSES = new Set([
   'state-save', 'restore-state-backup', 'restart-app'
 ])
-const remoteEvent = () => ({ sender: controlWin && !controlWin.isDestroyed()
+const remoteEvent = () => ({ remote: true, sender: controlWin && !controlWin.isDestroyed()
   ? controlWin.webContents : null })
 
 const remoteHandlers = {
