@@ -284,6 +284,7 @@ app.whenReady().then(() => {
   snapshotState('app start')
   const saved = loadState()
   const wb = saved?.windowBounds || {}
+  minBtnPos = wb.icon || null
   const displays = screen.getAllDisplays()
 
   // Restore timer1 on saved display, default to first display
@@ -309,7 +310,11 @@ app.whenReady().then(() => {
   // Display hotplug (USB/DisplayLink adapters come and go) — tell the
   // control window so its display pickers stay current.
   ;['display-added', 'display-removed', 'display-metrics-changed'].forEach(ev =>
-    screen.on(ev, () => controlSend('displays-changed')))
+    screen.on(ev, () => {
+      controlSend('displays-changed')
+      placeMinBtn()
+      setTimeout(placeMinBtn, 1500)   // Windows can minimize it a moment later
+    }))
 
   // Reopen the control window where the user left it (unless switched off)
   const rememberPos = saved?.rememberWindowPos !== false
@@ -478,6 +483,8 @@ function createControlWindow(savedBounds, savedMaximized) {
 // ── Minimized-state icon button ──────────────────────────────────────────
 const MIN_BTN_SIZE = 96 // px, roughly the size of a Windows desktop shortcut
 let controlWinSavedBounds = null
+let minBtnPos  = null // where the icon was moved to, null = bottom right
+let minBtnGrab = null // the point it is being held by
 
 // Force the control window above other apps. Electron resets the always-on-top
 // LEVEL (not the flag) on visibility changes, so this must be called after
@@ -496,6 +503,48 @@ function assertMinBtnOnTop() {
   minimizeBtnWin.moveTop()
 }
 
+// Always whole on a screen that is there and clear of the taskbar: while the
+// control window is hidden, the icon is the only way back to it.
+function minBtnBounds(pos = minBtnPos) {
+  const size = { width: MIN_BTN_SIZE, height: MIN_BTN_SIZE }
+  if (![pos?.x, pos?.y].every(Number.isFinite)) {
+    const { width, height } = screen.getPrimaryDisplay().workAreaSize
+    return { x: width - MIN_BTN_SIZE - 24, y: height - MIN_BTN_SIZE - 24, ...size }
+  }
+  const at = { x: Math.round(pos.x), y: Math.round(pos.y), ...size }
+  const wa = screen.getDisplayMatching(at).workArea
+  const within = (v, from, room) => Math.max(from, Math.min(v, from + room - MIN_BTN_SIZE))
+  return { ...at, x: within(at.x, wa.x, wa.width), y: within(at.y, wa.y, wa.height) }
+}
+
+// Put it where it belongs. Also when the screens change: one that is switched
+// off takes the icon along, or minimizes it.
+function placeMinBtn() {
+  if (!minimizeBtnWin || minimizeBtnWin.isDestroyed()) return
+  if (minimizeBtnWin.isMinimized()) minimizeBtnWin.showInactive()
+  // With its size: moved without, it grows at 125% scaling.
+  minimizeBtnWin.setBounds(minBtnBounds())
+}
+
+// The icon is being moved. Its page only says when: inside a window that moves
+// along, the cursor is always a step behind, so that one is read here.
+ipcMain.on('move-icon', (e, phase) => {
+  if (e.remote || !minimizeBtnWin || minimizeBtnWin.isDestroyed()) return
+  const cursor = screen.getCursorScreenPoint()
+  if (phase === 'grab') {
+    const [x, y] = minimizeBtnWin.getPosition()
+    minBtnGrab = { x: cursor.x - x, y: cursor.y - y }
+    return
+  }
+  if (phase === 'drag' && minBtnGrab) {
+    const { x, y } = minBtnBounds({ x: cursor.x - minBtnGrab.x, y: cursor.y - minBtnGrab.y })
+    minBtnPos = { x, y }
+  }
+  // Also on letting go: on the way to a screen with another scaling, Windows
+  // is the last one to change its size.
+  placeMinBtn()
+})
+
 function showMinimizeButton() {
   if (minimizeBtnWin && !minimizeBtnWin.isDestroyed()) {
     minimizeBtnWin.show()
@@ -503,12 +552,8 @@ function showMinimizeButton() {
     return
   }
   const preload = path.join(__dirname, 'preload.js')
-  const { width, height } = screen.getPrimaryDisplay().workAreaSize
   minimizeBtnWin = new BrowserWindow({
-    width:  MIN_BTN_SIZE,
-    height: MIN_BTN_SIZE,
-    x: width  - MIN_BTN_SIZE - 24,
-    y: height - MIN_BTN_SIZE - 24,
+    ...minBtnBounds(),
     frame: false,
     transparent: true,
     resizable: false,
@@ -520,6 +565,7 @@ function showMinimizeButton() {
     icon: path.join(__dirname, '..', 'assets', 'icons', 'icon.png'),
     webPreferences: { nodeIntegration: false, contextIsolation: true, preload }
   })
+  placeMinBtn()
   assertMinBtnOnTop()
   minimizeBtnWin.loadFile(path.join(__dirname, 'windows', 'minimize-button.html'))
   minimizeBtnWin.on('show',  () => assertMinBtnOnTop())
@@ -934,6 +980,7 @@ handleInvoke('get-window-bounds', () => ({
   mirrors:          mirrorBoundsForSave(),
   control:          controlBoundsForSave(),
   controlMaximized: (controlWin && !controlWin.isDestroyed() && controlWin.isMaximized()) || false,
+  icon:             minBtnPos,
 }))
 
 // Put the control window back to its default size and place

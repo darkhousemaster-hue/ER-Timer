@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('api', {
       'save-layout', 'layout-mode-done', 'set-layout-mode',
       'push-styles-to-room', 'check-for-updates',
       'timer-start', 'timer-pause', 'timer-reset',
-      'restore-control', 'stop-sound', 'audio-error', 'sound-played',
+      'restore-control', 'move-icon', 'stop-sound', 'audio-error', 'sound-played',
       'open-annotate', 'annotate-send', 'annotate-manager', 'reset-window-position',
       'hint-timed-out'
     ]

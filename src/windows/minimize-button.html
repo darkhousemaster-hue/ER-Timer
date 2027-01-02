@@ -34,6 +34,14 @@
     #btn:active {
       transform: scale(0.96);
     }
+    /* Held: it moves along instead of opening the control window. */
+    .moving {
+      cursor: grabbing;
+    }
+    .moving #btn {
+      transform: none;
+      background: rgba(70, 70, 95, 0.9);
+    }
     #icon {
       width: 72px;
       height: 72px;
@@ -44,12 +52,46 @@
   </style>
 </head>
 <body>
-  <div id="btn" title="ER Timer — click to restore">
+  <div id="btn" title="ER Timer: click to open, hold to move">
     <img id="icon" src="../../assets/icons/icon.png" alt="ER Timer">
   </div>
   <script>
-    document.getElementById('btn').addEventListener('click', () => {
-      window.api.send('restore-control')
+    // A click opens the control window. Holding the icon or pulling it along
+    // moves it, and then letting go opens nothing.
+    const HOLD_MS = 400, PULL_PX = 5
+    const btn = document.getElementById('btn')
+    let pressed = null, holdTimer = null, moving = false
+
+    function startMoving() {
+      moving = true
+      document.body.classList.add('moving')
+    }
+    function letGo() {
+      if (!pressed) return
+      pressed = null
+      clearTimeout(holdTimer)
+      document.body.classList.remove('moving')
+      if (moving) window.api.send('move-icon', 'drop')
+    }
+
+    btn.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return
+      btn.setPointerCapture(e.pointerId)
+      pressed = { x: e.screenX, y: e.screenY }
+      moving = false
+      window.api.send('move-icon', 'grab')
+      holdTimer = setTimeout(startMoving, HOLD_MS)
+    })
+    btn.addEventListener('pointermove', e => {
+      if (!pressed) return
+      if (!(e.buttons & 1)) return letGo()
+      if (Math.hypot(e.screenX - pressed.x, e.screenY - pressed.y) >= PULL_PX) startMoving()
+      if (moving) window.api.send('move-icon', 'drag')
+    })
+    btn.addEventListener('lostpointercapture', letGo)
+    // Comes after letting go, so "moving" still says what the press was.
+    btn.addEventListener('click', () => {
+      if (!moving) window.api.send('restore-control')
     })
   </script>
 </body>
